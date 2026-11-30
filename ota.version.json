@@ -1,13 +1,14 @@
 {
-  "version": "16",
+  "version": "17",
   "isSemver": false,
   "targetVersions": {
     "android": [
       "1.1.1+11"
     ]
   },
-  "releaseNotes": "Auto OTA from main (7180fef)",
+  "releaseNotes": "Auto OTA from main (90e0044)",
   "patches": {
-    "15": "patches/15-16.zip"
+    "15": "patches/15-17.zip",
+    "16": "patches/16-17.zip"
   }
 }

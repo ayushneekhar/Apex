@@ -490,7 +490,17 @@ export async function loadSettings(): Promise<AppSettings> {
   };
 }
 
-async function saveSetting(key: SettingKey, value: string): Promise<void> {
+export async function getAppSetting(key: string): Promise<string | null> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ value: string }>(
+    'SELECT value FROM app_settings WHERE key = ?;',
+    key
+  );
+
+  return row?.value ?? null;
+}
+
+export async function setAppSetting(key: string, value: string): Promise<void> {
   const db = await getDatabase();
 
   await db.runAsync(
@@ -502,6 +512,15 @@ async function saveSetting(key: SettingKey, value: string): Promise<void> {
     key,
     value
   );
+}
+
+export async function deleteAppSetting(key: string): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync('DELETE FROM app_settings WHERE key = ?;', key);
+}
+
+async function saveSetting(key: SettingKey, value: string): Promise<void> {
+  await setAppSetting(key, value);
 }
 
 export async function saveThemeSetting(themeId: ThemeId): Promise<void> {

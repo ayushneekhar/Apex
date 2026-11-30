@@ -38,6 +38,7 @@ import {
   syncRestCompleteNotification,
 } from '@/lib/rest-notifications';
 import type { NitroOtaUpdateCheck } from '@/lib/nitro-ota';
+import { requestSync } from '@/lib/server-sync';
 import { convertKgToUnit, convertUnitToKg, type WeightUnit } from '@/lib/weight';
 import type {
   ActiveRestTimer,
@@ -609,6 +610,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ...persistedState,
         error: null,
       });
+      requestSync();
 
       return true;
     } catch (error) {
@@ -630,6 +632,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ...persistedState,
         error: null,
       });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -672,6 +675,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await createWorkout(input);
       const workouts = await listWorkouts();
       set({ workouts, error: null });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -686,6 +690,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await updateWorkout(input);
       const workouts = await listWorkouts();
       set({ workouts, error: null });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -700,6 +705,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await createWorkoutSession(input);
       const workouts = await listWorkouts();
       set({ workouts, error: null });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -714,6 +720,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await updateWorkoutSession(input);
       const workouts = await listWorkouts();
       set({ workouts, error: null });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -728,6 +735,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await advanceWorkoutWeek(workoutId);
       const workouts = await listWorkouts();
       set({ workouts, error: null });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -752,6 +760,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeSession: activeSession?.workoutId === workoutId ? null : activeSession,
         error: null,
       });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -766,6 +775,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await restoreWorkoutInDatabase(workoutId);
       const workouts = await listWorkouts();
       set({ workouts, error: null });
+      requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -1391,6 +1401,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeSession: null,
         error: null,
       });
+      requestSync();
 
       return { workoutId: session.workoutId, sessionId };
     } catch (error) {

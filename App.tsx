@@ -43,6 +43,7 @@ import {
   configureRestNotifications,
   syncRestCompleteNotification,
 } from "@/lib/rest-notifications";
+import { syncOnForegroundIfNeeded } from "@/lib/server-sync";
 import {
   checkNitroOtaForUpdates,
   confirmNitroOtaBundleIfAvailable,
@@ -274,6 +275,21 @@ export default function App() {
     }
 
     confirmNitroOtaBundleIfAvailable();
+  }, [appReady]);
+
+  useEffect(() => {
+    if (!appReady) {
+      return;
+    }
+
+    void syncOnForegroundIfNeeded();
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void syncOnForegroundIfNeeded();
+      }
+    });
+
+    return () => subscription.remove();
   }, [appReady]);
 
   useEffect(() => {

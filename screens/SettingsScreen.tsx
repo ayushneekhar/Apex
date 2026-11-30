@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
@@ -19,6 +20,7 @@ import {
 import { formatWeightFromKg, getDefaultWeeklyIncrementKg } from "@/lib/weight";
 import { useAppStore } from "@/store/use-app-store";
 import BackupCenterScreen from "./BackupCenterScreen";
+import { ServerSyncSection } from "./settings/ServerSyncSection";
 import { styles } from "./SettingsScreen.styles";
 
 export default function SettingsScreen() {
@@ -144,10 +146,11 @@ export default function SettingsScreen() {
     >
       <NeonGridBackground />
 
-      <ScrollView
+      <KeyboardAwareScrollView
         bounces={false}
         alwaysBounceVertical={false}
         overScrollMode="never"
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.content,
           {
@@ -424,6 +427,8 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        <ServerSyncSection />
+
         {nitroOtaStartupRecovery ? (
           <View
             style={[
@@ -466,7 +471,7 @@ export default function SettingsScreen() {
             OTA {nitroOtaSnapshot.currentOtaVersion ?? "Not installed"}
           </AppText>
         </View>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </View>
   );
 }

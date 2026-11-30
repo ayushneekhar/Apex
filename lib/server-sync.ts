@@ -1,3 +1,8 @@
+import { File as FsFile, Paths } from 'expo-file-system';
+import {
+  createUploadTask,
+  FileSystemUploadType,
+} from 'expo-file-system/legacy';
 import * as SecureStore from 'expo-secure-store';
 
 import {
@@ -211,13 +216,13 @@ function getErrorMessage(error: unknown, timedOut: boolean): string {
   return 'Sync failed.';
 }
 
-async function extractResponseErrorMessage(response: Response): Promise<string> {
-  if (response.status === 401) {
+function extractResponseErrorMessage(status: number, bodyText: string): string {
+  if (status === 401) {
     return 'Unauthorized (401): invalid sync token.';
   }
 
   try {
-    const payload = (await response.json()) as ServerSyncResponsePayload;
+    const payload = JSON.parse(bodyText) as ServerSyncResponsePayload;
     if (typeof payload.error === 'string' && payload.error.trim().length > 0) {
       return payload.error.trim();
     }
@@ -228,7 +233,7 @@ async function extractResponseErrorMessage(response: Response): Promise<string> 
     // Ignore non-JSON error bodies.
   }
 
-  return `Server returned ${response.status}.`;
+  return `Server returned ${status}.`;
 }
 
 async function uploadSnapshotOnce(config: ServerSyncConfig): Promise<ServerSyncResult> {
@@ -245,17 +250,20 @@ async function uploadSnapshotOnce(config: ServerSyncConfig): Promise<ServerSyncR
   }
 
   const startVersion = mutationVersion;
-  const controller = new AbortController();
   let timedOut = false;
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, SYNC_TIMEOUT_MS);
+  let tempFile: FsFile | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
   try {
     const bytes = await exportDatabaseBackupBytes();
-    const bodyBytes = Uint8Array.from(bytes);
-    const body = new Blob([bodyBytes], { type: 'application/vnd.sqlite3' });
+    const byteLength = bytes.byteLength;
+
+    tempFile = new FsFile(
+      Paths.cache,
+      `apex-sync-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.db`
+    );
+    tempFile.create({ overwrite: true });
+    tempFile.write(bytes);
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${config.syncToken}`,
@@ -269,22 +277,34 @@ async function uploadSnapshotOnce(config: ServerSyncConfig): Promise<ServerSyncR
       headers['CF-Access-Client-Secret'] = config.cfClientSecret;
     }
 
-    const response = await fetch(`${config.serverUrl}/pc/api/apex/sync`, {
-      method: 'POST',
+    const uploadTask = createUploadTask(`${config.serverUrl}/pc/api/apex/sync`, tempFile.uri, {
+      httpMethod: 'POST',
+      uploadType: FileSystemUploadType.BINARY_CONTENT,
       headers,
-      body,
-      signal: controller.signal,
     });
 
-    if (!response.ok) {
-      const error = await extractResponseErrorMessage(response);
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      void uploadTask.cancelAsync().catch(() => undefined);
+    }, SYNC_TIMEOUT_MS);
+
+    const response = await uploadTask.uploadAsync();
+
+    if (!response) {
+      const error = timedOut ? 'Sync request timed out.' : 'Sync upload was cancelled.';
+      await recordSyncError(error);
+      return { ok: false, error };
+    }
+
+    if (response.status < 200 || response.status >= 300) {
+      const error = extractResponseErrorMessage(response.status, response.body);
       await recordSyncError(error);
       return { ok: false, error };
     }
 
     let payload: ServerSyncResponsePayload;
     try {
-      payload = (await response.json()) as ServerSyncResponsePayload;
+      payload = JSON.parse(response.body) as ServerSyncResponsePayload;
     } catch {
       const error = 'Server returned an invalid JSON response.';
       await recordSyncError(error);
@@ -305,7 +325,7 @@ async function uploadSnapshotOnce(config: ServerSyncConfig): Promise<ServerSyncR
     const sizeBytes =
       typeof payload.sizeBytes === 'number' && Number.isFinite(payload.sizeBytes)
         ? payload.sizeBytes
-        : bodyBytes.byteLength;
+        : byteLength;
 
     await recordSyncSuccess(mutationVersion === startVersion);
     return { ok: true, receivedAt, sizeBytes };
@@ -314,7 +334,19 @@ async function uploadSnapshotOnce(config: ServerSyncConfig): Promise<ServerSyncR
     await recordSyncError(message);
     return { ok: false, error: message };
   } finally {
-    clearTimeout(timeoutId);
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+
+    if (tempFile) {
+      try {
+        if (tempFile.exists) {
+          tempFile.delete();
+        }
+      } catch {
+        // Best-effort temp file cleanup.
+      }
+    }
   }
 }
 

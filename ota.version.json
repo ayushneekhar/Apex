@@ -1,17 +1,17 @@
 {
-  "version": "18",
+  "version": "19",
   "isSemver": false,
   "targetVersions": {
     "ios": [
       "1.1.1+4"
     ]
   },
-  "releaseNotes": "Auto OTA from main (38adf39)",
+  "releaseNotes": "Auto OTA from main (fb869db)",
   "patches": {
-    "12": "patches/12-18.zip",
-    "13": "patches/13-18.zip",
-    "14": "patches/14-18.zip",
-    "16": "patches/16-18.zip",
-    "17": "patches/17-18.zip"
+    "13": "patches/13-19.zip",
+    "14": "patches/14-19.zip",
+    "16": "patches/16-19.zip",
+    "17": "patches/17-19.zip",
+    "18": "patches/18-19.zip"
   }
 }

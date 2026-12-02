@@ -1,7 +1,7 @@
 {
   "platform": "android",
   "appVersion": "1.1.1+11",
-  "otaVersion": "18",
+  "otaVersion": "19",
   "bundleName": "index.android.bundle",
-  "generatedAt": "2026-11-30T13:50:13.868Z"
+  "generatedAt": "2026-12-02T13:34:27.175Z"
 }

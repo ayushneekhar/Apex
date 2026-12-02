@@ -1,15 +1,16 @@
 {
-  "version": "18",
+  "version": "19",
   "isSemver": false,
   "targetVersions": {
     "android": [
       "1.1.1+11"
     ]
   },
-  "releaseNotes": "Auto OTA from main (38adf39)",
+  "releaseNotes": "Auto OTA from main (fb869db)",
   "patches": {
-    "15": "patches/15-18.zip",
-    "16": "patches/16-18.zip",
-    "17": "patches/17-18.zip"
+    "15": "patches/15-19.zip",
+    "16": "patches/16-19.zip",
+    "17": "patches/17-19.zip",
+    "18": "patches/18-19.zip"
   }
 }

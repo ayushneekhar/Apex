@@ -50,6 +50,7 @@ export function ServerSyncSection() {
     lastSuccessAt: null,
     lastError: null,
     inFlight: false,
+    lastAppliedOpsCount: 0,
   });
   const [manualSyncing, setManualSyncing] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -212,7 +213,7 @@ export function ServerSyncSection() {
     >
       <AppText variant="heading">Server Sync</AppText>
       <AppText tone="muted">
-        Optionally upload a SQLite snapshot of your workouts to a self-hosted server.
+        Two-way sync with your self-hosted server: pull and apply queued AI agent changes, and upload your latest SQLite snapshot.
       </AppText>
 
       <View

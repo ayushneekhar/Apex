@@ -13,12 +13,18 @@ import {
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AgentBadge } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonButton } from '@/components/ui/neon-button';
 import { NeonGridBackground } from '@/components/ui/neon-grid-background';
 import type { AppTheme } from '@/constants/app-themes';
 import { designTokens } from '@/constants/design-system';
 import { useAppTheme } from '@/hooks/use-app-theme';
+import {
+  getAgentCardTintStyle,
+  getSessionEffectiveProvenance,
+  isAgentTouched,
+} from '@/lib/provenance';
 import {
   getWorkingSets,
   getWorkoutSessionVolumeKg,
@@ -31,7 +37,7 @@ import {
 } from '@/lib/weight';
 import { useAppStore } from '@/store/use-app-store';
 import type { RootStackParamList } from '@/types/navigation';
-import type { WorkoutSession } from '@/types/workout';
+import type { AuthorSource, WorkoutSession, WorkoutSessionExerciseNote } from '@/types/workout';
 
 import { ErrorNotice } from './workouts/components/common/ErrorNotice';
 import { WEIGHT_KEYBOARD_TYPE } from './workouts/constants';
@@ -52,6 +58,9 @@ type SessionSetDraft = {
   isWarmup: boolean;
   repsInput: string;
   weightInput: string;
+  source: AuthorSource;
+  agentName: string | null;
+  agentModifiedAt: number | null;
 };
 
 function createSessionSetDrafts(
@@ -74,6 +83,9 @@ function createSessionSetDrafts(
       isWarmup: setEntry.isWarmup,
       repsInput: String(setEntry.reps),
       weightInput: formatWeightInputFromKg(setEntry.weightKg, weightUnit),
+      source: setEntry.source,
+      agentName: setEntry.agentName,
+      agentModifiedAt: setEntry.agentModifiedAt,
     }));
 }
 
@@ -150,9 +162,13 @@ export default function SessionDetailScreen() {
 
   const workingSets = getWorkingSets(session?.sets ?? []);
   const totalReps = workingSets.reduce((sum, setEntry) => sum + setEntry.reps, 0);
-  const notesByExerciseId = new Map(
-    (session?.exerciseNotes ?? []).map((entry) => [entry.workoutExerciseId, entry.note])
+  const notesByExerciseId = new Map<string, WorkoutSessionExerciseNote>(
+    (session?.exerciseNotes ?? []).map((entry) => [entry.workoutExerciseId, entry])
   );
+  const notesByExerciseName = new Map<string, WorkoutSessionExerciseNote>(
+    (session?.exerciseNotes ?? []).map((entry) => [entry.exerciseName.toLowerCase(), entry])
+  );
+  const sessionProvenance = session ? getSessionEffectiveProvenance(session) : null;
   const totalVolumeKg = session ? getWorkoutSessionVolumeKg(session) : 0;
   const durationLabel =
     session?.durationMs === null || session?.durationMs === undefined
@@ -225,6 +241,9 @@ export default function SessionDetailScreen() {
         reps,
         weightKg: parsedWeight,
         isWarmup: draft.isWarmup,
+        source: draft.source,
+        agentName: draft.agentName,
+        agentModifiedAt: draft.agentModifiedAt,
       });
     }
 
@@ -355,6 +374,7 @@ export default function SessionDetailScreen() {
             {sessionDateFormatter.format(new Date(session.performedAt))}
           </AppText>
           <AppText variant="title">{workout.name}</AppText>
+          <AgentBadge detailed theme={theme} provenance={sessionProvenance} />
         </View>
 
         <View
@@ -417,11 +437,17 @@ export default function SessionDetailScreen() {
         </View>
 
         {groupedSessionSets.map((group) => {
-          const groupNote = notesByExerciseId.get(group.workoutExerciseId);
+          const groupNoteEntry =
+            notesByExerciseId.get(group.workoutExerciseId) ??
+            notesByExerciseName.get(group.exerciseName.toLowerCase()) ??
+            null;
           const groupVolumeKg = getWorkingSets(group.sets).reduce(
             (total, setEntry) => total + Math.abs(setEntry.weightKg) * setEntry.reps,
             0
           );
+          const touchedSet = group.sets.find((s) => isAgentTouched(s)) ?? null;
+          const groupProvenance = touchedSet ?? (groupNoteEntry && isAgentTouched(groupNoteEntry) ? groupNoteEntry : null);
+          const groupAgentTint = getAgentCardTintStyle(theme, groupProvenance);
 
           return (
             <View
@@ -432,27 +458,38 @@ export default function SessionDetailScreen() {
                   borderColor: theme.palette.border,
                   backgroundColor: theme.palette.panel,
                 },
+                groupAgentTint,
               ]}
             >
               <View style={styles.exerciseHeader}>
-                <AppText variant="label" style={styles.exerciseName} numberOfLines={2}>
-                  {group.exerciseName}
-                </AppText>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <AppText variant="label" style={styles.exerciseName} numberOfLines={2}>
+                    {group.exerciseName}
+                  </AppText>
+                  <AgentBadge compact theme={theme} provenance={groupProvenance} />
+                </View>
                 <AppText variant="micro" tone="muted">
                   {formatWeightFromKg(groupVolumeKg, settings.weightUnit)}
                 </AppText>
               </View>
 
-              {groupNote ? (
+              {groupNoteEntry ? (
                 <View style={styles.noteLine}>
                   <Ionicons
                     name="document-text-outline"
                     size={12}
-                    color={theme.palette.textMuted}
+                    color={
+                      isAgentTouched(groupNoteEntry)
+                        ? theme.palette.accentSecondary
+                        : theme.palette.textMuted
+                    }
                   />
-                  <AppText tone="muted" style={styles.noteText}>
-                    {groupNote}
-                  </AppText>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <AppText tone="muted" style={styles.noteText}>
+                      {groupNoteEntry.note}
+                    </AppText>
+                    <AgentBadge compact theme={theme} provenance={groupNoteEntry} />
+                  </View>
                 </View>
               ) : null}
 
@@ -475,29 +512,53 @@ export default function SessionDetailScreen() {
                   return null;
                 }
 
+                const setAgentTouched = isAgentTouched(setEntry);
+
                 return (
-                  <View key={setEntry.id} style={styles.setRow}>
-                    <View style={styles.setNumberColumn}>
+                  <View
+                    key={setEntry.id}
+                    style={[
+                      styles.setRow,
+                      setAgentTouched
+                        ? {
+                            backgroundColor: `${theme.palette.accentSecondary}10`,
+                            borderRadius: designTokens.radii.md,
+                            paddingVertical: 4,
+                            paddingHorizontal: 4,
+                          }
+                        : null,
+                    ]}
+                  >
+                    <View style={[styles.setNumberColumn, { flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
                       <View
                         style={[
                           styles.setNumberBadge,
                           setEntry.isWarmup
-                            ? { borderWidth: 1, borderColor: theme.palette.border }
+                            ? { borderWidth: 1, borderColor: setAgentTouched ? theme.palette.accentSecondary : theme.palette.border }
                             : {
-                                backgroundColor: setEntry.reps > 0
-                                  ? theme.palette.accent
-                                  : theme.palette.panelSoft,
+                                backgroundColor: setAgentTouched
+                                  ? theme.palette.accentSecondary
+                                  : setEntry.reps > 0
+                                    ? theme.palette.accent
+                                    : theme.palette.panelSoft,
                               },
                         ]}
                       >
                         <AppText
                           variant="micro"
-                          tone={!setEntry.isWarmup && setEntry.reps > 0 ? 'inverse' : 'muted'}
+                          tone={!setEntry.isWarmup && (setEntry.reps > 0 || setAgentTouched) ? 'inverse' : 'muted'}
                           style={styles.setNumberText}
                         >
                           {setEntry.isWarmup ? `W${setEntry.setNumber}` : setEntry.setNumber}
                         </AppText>
                       </View>
+                      {setAgentTouched ? (
+                        <Ionicons
+                          name="sparkles-outline"
+                          size={10}
+                          color={theme.palette.accentSecondary}
+                        />
+                      ) : null}
                     </View>
                     <CompactInput
                       theme={theme}

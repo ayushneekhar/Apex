@@ -132,6 +132,9 @@ export function useWorkoutBuilderController({
           supersetWithNext:
             index < exercises.length - 1 &&
             exercise.supersetExerciseId === exercises[index + 1]?.id,
+          source: exercise.source,
+          agentName: exercise.agentName,
+          agentModifiedAt: exercise.agentModifiedAt,
         }))
     );
     setCustomExerciseName("");
@@ -330,6 +333,9 @@ export function useWorkoutBuilderController({
         startWeightKg,
         overloadIncrementKg: overloadKg,
         supersetWithNext: draft.supersetWithNext,
+        source: draft.source,
+        agentName: draft.agentName,
+        agentModifiedAt: draft.agentModifiedAt,
       });
     }
 

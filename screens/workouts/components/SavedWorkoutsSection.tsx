@@ -1,7 +1,15 @@
+import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 
+import { SourceFilterBar } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonButton } from '@/components/ui/neon-button';
+import {
+  getWorkoutEffectiveProvenance,
+  isAgentTouched,
+  matchesSourceFilter,
+  type SourceFilter,
+} from '@/lib/provenance';
 
 import type { WorkoutsScreenController } from '../hooks/use-workouts-screen-controller';
 import { ErrorNotice } from './common/ErrorNotice';
@@ -14,7 +22,23 @@ export function SavedWorkoutsSection({
   controller: WorkoutsScreenController;
 }) {
   const { theme } = controller;
-  const displayedWorkouts = controller.orderedWorkouts;
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+
+  const agentWorkoutCount = useMemo(
+    () =>
+      controller.orderedWorkouts.filter((workout) =>
+        isAgentTouched(getWorkoutEffectiveProvenance(workout))
+      ).length,
+    [controller.orderedWorkouts]
+  );
+
+  const displayedWorkouts = useMemo(
+    () =>
+      controller.orderedWorkouts.filter((workout) =>
+        matchesSourceFilter(getWorkoutEffectiveProvenance(workout), sourceFilter)
+      ),
+    [controller.orderedWorkouts, sourceFilter]
+  );
 
   return (
     <View style={styles.list}>
@@ -48,9 +72,20 @@ export function SavedWorkoutsSection({
       <View style={styles.sectionHeader}>
         <AppText variant="heading">Saved Workouts</AppText>
         <AppText variant="micro" tone="muted">
-          {controller.workouts.length} total
+          {sourceFilter === 'all'
+            ? `${controller.workouts.length} total`
+            : `${displayedWorkouts.length} of ${controller.workouts.length}`}
         </AppText>
       </View>
+
+      {controller.orderedWorkouts.length > 0 ? (
+        <SourceFilterBar
+          theme={theme}
+          value={sourceFilter}
+          onChange={setSourceFilter}
+          agentCount={agentWorkoutCount}
+        />
+      ) : null}
 
       {controller.error ? <ErrorNotice message={controller.error} /> : null}
       {controller.sessionActionError ? <ErrorNotice message={controller.sessionActionError} /> : null}
@@ -65,9 +100,17 @@ export function SavedWorkoutsSection({
             },
           ]}
         >
-          <AppText variant="heading">No workouts yet</AppText>
+          <AppText variant="heading">
+            {sourceFilter === 'all'
+              ? 'No workouts yet'
+              : sourceFilter === 'agent'
+                ? 'No agent templates'
+                : 'No personal templates'}
+          </AppText>
           <AppText tone="muted">
-            Add your first workout to unlock quick starts, live timer tracking, and set-by-set session logs.
+            {sourceFilter === 'all'
+              ? 'Add your first workout to unlock quick starts, live timer tracking, and set-by-set session logs.'
+              : 'Switch the filter above to view your other workout templates.'}
           </AppText>
         </View>
       ) : null}

@@ -4,10 +4,12 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Alert, Pressable, View } from 'react-native';
 
+import { AgentBadge } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonButton } from '@/components/ui/neon-button';
 import { OverloadButton } from '@/components/ui/overload-button';
 import { designTokens } from '@/constants/design-system';
+import { getAgentCardTintStyle, getWorkoutEffectiveProvenance } from '@/lib/provenance';
 import type { RootStackParamList } from '@/types/navigation';
 import type { Workout } from '@/types/workout';
 
@@ -43,6 +45,8 @@ export function SavedWorkoutCard({ controller, workout }: Props) {
       return partner !== undefined && exercise.sortOrder < partner.sortOrder;
     }).length;
   const lastSession = workout.sessions[0];
+  const workoutProvenance = getWorkoutEffectiveProvenance(workout);
+  const agentTintStyle = getAgentCardTintStyle(theme, workoutProvenance);
   const sessionBlocked = activeSession !== null && activeSession.workoutId !== workout.id;
   const startButtonTitle = activeSession?.workoutId === workout.id ? 'Continue' : 'Start';
   const handleBeginWorkout = useCallback(() => {
@@ -95,6 +99,7 @@ export function SavedWorkoutCard({ controller, workout }: Props) {
           borderColor: theme.palette.border,
           backgroundColor: theme.palette.panel,
         },
+        agentTintStyle,
       ]}
     >
       <Pressable
@@ -110,6 +115,7 @@ export function SavedWorkoutCard({ controller, workout }: Props) {
             <View style={styles.headerTitleRow}>
               <AppText variant="heading">{workout.name}</AppText>
               <View style={styles.templateMarkerRow}>
+                <AgentBadge compact theme={theme} provenance={workoutProvenance} />
                 {isPreviousWorkout ? (
                   <View
                     style={[

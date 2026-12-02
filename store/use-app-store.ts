@@ -13,6 +13,7 @@ import {
   importDatabaseBackupBytes,
   importDatabaseBackup,
   initializeDatabase,
+  listAgentChangeLogs,
   listWorkouts,
   loadActiveWorkoutSession,
   loadSettings,
@@ -20,6 +21,8 @@ import {
   saveActiveWorkoutSession,
   saveThemeSetting,
   saveWeightUnitSetting,
+  undoAgentBatch as undoAgentBatchInDatabase,
+  undoAgentChange as undoAgentChangeInDatabase,
   updateWorkout,
   updateWorkoutSession,
 } from '@/lib/database';
@@ -44,6 +47,7 @@ import type {
   ActiveRestTimer,
   ActiveWorkoutSession,
   ActiveWorkoutSet,
+  AgentChangeLogEntry,
   AppSettings,
   NewWorkoutInput,
   NewWorkoutSessionInput,
@@ -60,12 +64,17 @@ type AppStoreState = {
   error: string | null;
   settings: AppSettings;
   workouts: Workout[];
+  agentChanges: AgentChangeLogEntry[];
   activeSession: ActiveWorkoutSession | null;
   nitroOtaUpdateCheck: NitroOtaUpdateCheck | null;
   bootstrap: () => Promise<void>;
   clearError: () => void;
   setNitroOtaUpdateCheck: (updateCheck: NitroOtaUpdateCheck | null) => void;
   refreshWorkouts: () => Promise<void>;
+  refreshAgentChanges: () => Promise<void>;
+  reloadFromSync: () => Promise<void>;
+  undoAgentChange: (changeLogId: string) => Promise<boolean>;
+  undoAgentBatch: (batchId: string) => Promise<number>;
   exportBackup: () => Promise<string | null>;
   importBackup: () => Promise<boolean>;
   importBackupFromBytes: (bytes: Uint8Array) => Promise<void>;
@@ -470,12 +479,13 @@ function resumeSession(session: ActiveWorkoutSession, now: number): ActiveWorkou
   };
 }
 
-type PersistedState = Pick<AppStoreState, 'settings' | 'workouts' | 'activeSession'>;
+type PersistedState = Pick<AppStoreState, 'settings' | 'workouts' | 'agentChanges' | 'activeSession'>;
 
 async function loadPersistedState(): Promise<PersistedState> {
-  const [settings, workouts, storedSession] = await Promise.all([
+  const [settings, workouts, agentChanges, storedSession] = await Promise.all([
     loadSettings(),
     listWorkouts(),
+    listAgentChangeLogs(200),
     loadActiveWorkoutSession(),
   ]);
 
@@ -519,6 +529,7 @@ async function loadPersistedState(): Promise<PersistedState> {
   return {
     settings,
     workouts,
+    agentChanges,
     activeSession,
   };
 }
@@ -531,6 +542,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   error: null,
   settings: DEFAULT_SETTINGS,
   workouts: [],
+  agentChanges: [],
   activeSession: null,
   nitroOtaUpdateCheck: null,
   bootstrap: async () => {
@@ -563,19 +575,109 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ workoutsLoading: true, error: null });
 
     try {
-      const workouts = await listWorkouts();
+      const [workouts, agentChanges] = await Promise.all([
+        listWorkouts(),
+        listAgentChangeLogs(200),
+      ]);
       const activeSession = get().activeSession;
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
         await clearActiveWorkoutSession();
-        set({ workouts, activeSession: null, error: null });
+        set({ workouts, agentChanges, activeSession: null, error: null });
       } else {
-        set({ workouts, error: null });
+        set({ workouts, agentChanges, error: null });
       }
     } catch (error) {
       set({ error: errorMessage(error) });
     } finally {
       set({ workoutsLoading: false });
+    }
+  },
+  refreshAgentChanges: async () => {
+    try {
+      const agentChanges = await listAgentChangeLogs(200);
+      set({ agentChanges });
+    } catch (error) {
+      set({ error: errorMessage(error) });
+    }
+  },
+  reloadFromSync: async () => {
+    try {
+      const [settings, workouts, agentChanges] = await Promise.all([
+        loadSettings(),
+        listWorkouts(),
+        listAgentChangeLogs(200),
+      ]);
+      const activeSession = get().activeSession;
+
+      if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
+        await clearActiveWorkoutSession();
+        set({ settings, workouts, agentChanges, activeSession: null });
+      } else {
+        set({ settings, workouts, agentChanges });
+      }
+    } catch {
+      // Never throw from background sync UI reload.
+    }
+  },
+  undoAgentChange: async (changeLogId) => {
+    set({ mutating: true, error: null });
+
+    try {
+      const undone = await undoAgentChangeInDatabase(changeLogId);
+      const [settings, workouts, agentChanges] = await Promise.all([
+        loadSettings(),
+        listWorkouts(),
+        listAgentChangeLogs(200),
+      ]);
+      const activeSession = get().activeSession;
+
+      if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
+        await clearActiveWorkoutSession();
+        set({ settings, workouts, agentChanges, activeSession: null, error: null });
+      } else {
+        set({ settings, workouts, agentChanges, error: null });
+      }
+
+      if (undone) {
+        requestSync();
+      }
+      return undone;
+    } catch (error) {
+      set({ error: errorMessage(error) });
+      throw error;
+    } finally {
+      set({ mutating: false });
+    }
+  },
+  undoAgentBatch: async (batchId) => {
+    set({ mutating: true, error: null });
+
+    try {
+      const undoneCount = await undoAgentBatchInDatabase(batchId);
+      const [settings, workouts, agentChanges] = await Promise.all([
+        loadSettings(),
+        listWorkouts(),
+        listAgentChangeLogs(200),
+      ]);
+      const activeSession = get().activeSession;
+
+      if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
+        await clearActiveWorkoutSession();
+        set({ settings, workouts, agentChanges, activeSession: null, error: null });
+      } else {
+        set({ settings, workouts, agentChanges, error: null });
+      }
+
+      if (undoneCount > 0) {
+        requestSync();
+      }
+      return undoneCount;
+    } catch (error) {
+      set({ error: errorMessage(error) });
+      throw error;
+    } finally {
+      set({ mutating: false });
     }
   },
   exportBackup: async () => {

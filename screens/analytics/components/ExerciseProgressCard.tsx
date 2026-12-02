@@ -81,6 +81,7 @@ export function ExerciseProgressCard({
       value: formatMetricValue(series.values[selectedIndex], metric, unit),
       detail: `Best ${formatBestSet(point.bestSet, unit)} · ${point.setCount} ${point.setCount === 1 ? 'set' : 'sets'}`,
       isPr: series.prFlags[selectedIndex],
+      provenance: point.provenance,
     };
   } else if (count > 0) {
     const delta = series.values[count - 1] - series.values[0];
@@ -93,6 +94,7 @@ export function ExerciseProgressCard({
           ? 'Log another session to see a trend'
           : `${formatMetricDelta(delta, metric, unit)} since ${shortDate.format(series.points[0].performedAt)}`,
       trend: count < 2 ? 'flat' : delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat',
+      provenance: series.points[count - 1]?.provenance,
     };
   } else {
     readout = {

@@ -1,10 +1,12 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, View } from 'react-native';
 
+import { AgentBadge } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonInput } from '@/components/ui/neon-input';
 import { designTokens } from '@/constants/design-system';
 import { DEFAULT_REST_SECONDS, REST_TIMER_STEP_SECONDS } from '@/constants/workout';
+import { getAgentCardTintStyle } from '@/lib/provenance';
 
 import { WEIGHT_KEYBOARD_TYPE } from '../constants';
 import type { ExerciseDraft, WorkoutBuilderViewController } from '../types';
@@ -29,6 +31,12 @@ export function ExerciseDraftCard({ controller, draft }: Props) {
   const supersetPartner = draft.supersetWithNext
     ? controller.exerciseDrafts[draftIndex + 1]?.name ?? null
     : null;
+  const draftProvenance = {
+    source: draft.source ?? 'user',
+    agentName: draft.agentName ?? null,
+    agentModifiedAt: draft.agentModifiedAt ?? null,
+  };
+  const agentTintStyle = getAgentCardTintStyle(theme, draftProvenance);
 
   return (
     <View
@@ -38,10 +46,14 @@ export function ExerciseDraftCard({ controller, draft }: Props) {
           borderColor: theme.palette.border,
           backgroundColor: theme.palette.panelSoft,
         },
+        agentTintStyle,
       ]}
     >
       <View style={styles.header}>
-        <AppText variant="heading">{draft.name}</AppText>
+        <View style={{ flex: 1, gap: 4 }}>
+          <AppText variant="heading">{draft.name}</AppText>
+          <AgentBadge compact detailed theme={theme} provenance={draftProvenance} />
+        </View>
         <View style={styles.headerActions}>
           <Pressable
             onPress={() => controller.moveExerciseDraft(draft.id, 'up')}

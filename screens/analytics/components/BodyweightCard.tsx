@@ -46,6 +46,7 @@ export function BodyweightCard({
       eyebrow: longDate.format(points[selectedIndex].performedAt),
       value: formatMetricValue(chartData[selectedIndex].v, 'top', unit),
       detail: selectedIndex === 0 ? 'Start of range' : `${formatMetricDelta(change, 'top', unit)} from start of range`,
+      provenance: points[selectedIndex].provenance,
     };
   } else if (count > 0) {
     const change = chartData[count - 1].v - chartData[0].v;
@@ -58,6 +59,7 @@ export function BodyweightCard({
         count < 2
           ? 'Log another weigh-in to see a trend'
           : `${formatMetricDelta(change, 'top', unit)} since ${shortDate.format(points[0].performedAt)}`,
+      provenance: points[count - 1].provenance,
     };
   } else {
     readout = {

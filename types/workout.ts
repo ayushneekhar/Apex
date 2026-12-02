@@ -1,7 +1,15 @@
 import type { ThemeId } from '@/constants/app-themes';
 import type { WeightUnit } from '@/lib/weight';
 
-export type WorkoutExercise = {
+export type AuthorSource = 'user' | 'agent';
+
+export type AuthorProvenance = {
+  source: AuthorSource;
+  agentName: string | null;
+  agentModifiedAt: number | null;
+};
+
+export type WorkoutExercise = AuthorProvenance & {
   id: string;
   name: string;
   sets: number;
@@ -13,7 +21,7 @@ export type WorkoutExercise = {
   supersetExerciseId: string | null;
 };
 
-export type WorkoutSessionSet = {
+export type WorkoutSessionSet = AuthorProvenance & {
   id: string;
   workoutExerciseId: string;
   exerciseName: string;
@@ -24,13 +32,20 @@ export type WorkoutSessionSet = {
   isWarmup: boolean;
 };
 
-export type WorkoutSessionExerciseNote = {
+export type NewWorkoutSessionExerciseNoteInput = {
   workoutExerciseId: string;
   exerciseName: string;
   note: string;
 };
 
-export type WorkoutSession = {
+export type WorkoutSessionExerciseNote = AuthorProvenance & {
+  id?: string;
+  workoutExerciseId: string;
+  exerciseName: string;
+  note: string;
+};
+
+export type WorkoutSession = AuthorProvenance & {
   id: string;
   workoutId: string;
   performedAt: number;
@@ -40,7 +55,7 @@ export type WorkoutSession = {
   exerciseNotes: WorkoutSessionExerciseNote[];
 };
 
-export type Workout = {
+export type Workout = AuthorProvenance & {
   id: string;
   name: string;
   templateOrder: number;
@@ -59,6 +74,9 @@ export type NewWorkoutExerciseInput = {
   startWeightKg: number;
   overloadIncrementKg: number;
   supersetWithNext: boolean;
+  source?: AuthorSource;
+  agentName?: string | null;
+  agentModifiedAt?: number | null;
 };
 
 export type NewWorkoutInput = {
@@ -81,6 +99,9 @@ export type NewWorkoutSessionSetInput = {
   reps: number;
   weightKg: number;
   isWarmup?: boolean;
+  source?: AuthorSource;
+  agentName?: string | null;
+  agentModifiedAt?: number | null;
 };
 
 export type NewWorkoutSessionInput = {
@@ -89,7 +110,7 @@ export type NewWorkoutSessionInput = {
   durationMs?: number | null;
   bodyweightKg?: number | null;
   sets: NewWorkoutSessionSetInput[];
-  exerciseNotes?: WorkoutSessionExerciseNote[];
+  exerciseNotes?: NewWorkoutSessionExerciseNoteInput[];
 };
 
 export type UpdateWorkoutSessionInput = {
@@ -99,6 +120,48 @@ export type UpdateWorkoutSessionInput = {
   durationMs?: number | null;
   bodyweightKg?: number | null;
   sets: NewWorkoutSessionSetInput[];
+};
+
+export type AgentChangeEntityType =
+  | 'template'
+  | 'template_exercise'
+  | 'session'
+  | 'set'
+  | 'note'
+  | 'setting';
+
+export type AgentChangeLogEntry = {
+  id: string;
+  opId: string;
+  batchId: string | null;
+  opType: string;
+  agentName: string;
+  entityType: AgentChangeEntityType;
+  entityId: string;
+  summary: string;
+  beforeJson: string | null;
+  afterJson: string | null;
+  createdAt: number;
+  undoneAt: number | null;
+};
+
+export type AgentOp = {
+  seq?: number;
+  opId: string;
+  type: string;
+  agentName: string;
+  batchId?: string | null;
+  reason?: string | null;
+  payload: Record<string, unknown>;
+  createdAt?: string;
+};
+
+export type AgentOpAck = {
+  opId: string;
+  status: 'applied' | 'error';
+  error?: string | null;
+  result?: Record<string, unknown> | null;
+  appliedAt: number;
 };
 
 export type AppSettings = {

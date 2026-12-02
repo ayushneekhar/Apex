@@ -5,11 +5,13 @@ import { useEffect, useMemo } from 'react';
 import { Alert, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AgentBadge } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonButton } from '@/components/ui/neon-button';
 import { NeonGridBackground } from '@/components/ui/neon-grid-background';
 import { designTokens } from '@/constants/design-system';
 import { useAppTheme } from '@/hooks/use-app-theme';
+import { getAgentCardTintStyle, getWorkoutEffectiveProvenance } from '@/lib/provenance';
 import { useAppStore } from '@/store/use-app-store';
 import type { RootStackParamList } from '@/types/navigation';
 
@@ -245,12 +247,18 @@ export default function WorkoutTemplateEditorScreen() {
               borderColor: theme.palette.border,
               backgroundColor: theme.palette.panel,
             },
+            getAgentCardTintStyle(theme, getWorkoutEffectiveProvenance(workout)),
           ]}
         >
           <AppText variant="micro" tone="accent">
             TEMPLATE EDITOR
           </AppText>
           <AppText variant="title">{workout.name}</AppText>
+          <AgentBadge
+            detailed
+            theme={theme}
+            provenance={getWorkoutEffectiveProvenance(workout)}
+          />
           <AppText tone="muted">
             Rework exercise order, rest timers, supersets, and progression without squeezing the editor into the workouts tab.
           </AppText>

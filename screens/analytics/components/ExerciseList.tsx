@@ -1,5 +1,6 @@
 import { Pressable, View } from 'react-native';
 
+import { AgentBadge } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import type { AppTheme } from '@/constants/app-themes';
 import { designTokens } from '@/constants/design-system';
@@ -67,7 +68,11 @@ export function ExerciseList({
             style={({ pressed }) => [
               styles.row,
               rowIndex > 0 ? { borderTopColor: theme.palette.border, borderTopWidth: 1 } : null,
-              isSelected ? { backgroundColor: theme.palette.panelSoft } : null,
+              isSelected
+                ? { backgroundColor: theme.palette.panelSoft }
+                : history.hasAgentData
+                  ? { backgroundColor: `${theme.palette.accentSecondary}0b` }
+                  : null,
               { opacity: pressed ? opacity.pressedSoft : 1 },
             ]}>
             <View
@@ -78,9 +83,12 @@ export function ExerciseList({
                 {history.name}
                 {hasPr ? <AppText tone="accent"> ★</AppText> : null}
               </AppText>
-              <AppText variant="micro" tone="muted" numberOfLines={1}>
-                {METRIC_LABELS[metric].short} · {shortDate.format(history.lastPerformedAt)}
-              </AppText>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <AppText variant="micro" tone="muted" numberOfLines={1}>
+                  {METRIC_LABELS[metric].short} · {shortDate.format(history.lastPerformedAt)}
+                </AppText>
+                <AgentBadge compact theme={theme} provenance={history.latestAgentProvenance} />
+              </View>
             </View>
             <Sparkline
               id={history.name}

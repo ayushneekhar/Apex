@@ -12,4 +12,5 @@ export type RootStackParamList = {
   WorkoutTemplateEditor: {
     workoutId: string;
   };
+  AgentChanges: undefined;
 };

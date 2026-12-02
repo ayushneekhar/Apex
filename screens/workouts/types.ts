@@ -1,6 +1,6 @@
 import type { useAppTheme } from '@/hooks/use-app-theme';
 import type { WeightUnit } from '@/lib/weight';
-import type { ActiveWorkoutSet } from '@/types/workout';
+import type { ActiveWorkoutSet, AuthorSource } from '@/types/workout';
 
 export type AppTheme = ReturnType<typeof useAppTheme>;
 
@@ -13,6 +13,9 @@ export type ExerciseDraft = {
   startWeight: string;
   overload: string;
   supersetWithNext: boolean;
+  source?: AuthorSource;
+  agentName?: string | null;
+  agentModifiedAt?: number | null;
 };
 
 export type ActiveSetGroup = {

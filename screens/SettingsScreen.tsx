@@ -1,8 +1,11 @@
+import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AgentBadge } from "@/components/ui/agent-badge";
 import { AppText } from "@/components/ui/app-text";
 import { NeonButton } from "@/components/ui/neon-button";
 import { NeonGridBackground } from "@/components/ui/neon-grid-background";
@@ -17,8 +20,10 @@ import {
   getNitroOtaStartupRecoveryStatus,
   type NitroOtaStartupRecoveryStatus,
 } from "@/lib/nitro-ota";
+import { getAgentCardTintStyle, getWorkoutEffectiveProvenance } from "@/lib/provenance";
 import { formatWeightFromKg, getDefaultWeeklyIncrementKg } from "@/lib/weight";
 import { useAppStore } from "@/store/use-app-store";
+import type { RootStackParamList } from "@/types/navigation";
 import BackupCenterScreen from "./BackupCenterScreen";
 import { ServerSyncSection } from "./settings/ServerSyncSection";
 import { styles } from "./SettingsScreen.styles";
@@ -26,11 +31,17 @@ import { styles } from "./SettingsScreen.styles";
 export default function SettingsScreen() {
   const theme = useAppTheme();
   const insets = useSafeAreaInsets();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { layout, opacity } = designTokens;
 
   const settings = useAppStore((state) => state.settings);
   const workouts = useAppStore((state) => state.workouts);
+  const agentChanges = useAppStore((state) => state.agentChanges);
   const mutating = useAppStore((state) => state.mutating);
+  const activeAgentChangeCount = useMemo(
+    () => agentChanges.filter((item) => item.undoneAt === null).length,
+    [agentChanges]
+  );
   const restoreWorkout = useAppStore((state) => state.restoreWorkout);
   const setTheme = useAppStore((state) => state.setTheme);
   const setWeightUnit = useAppStore((state) => state.setWeightUnit);
@@ -368,36 +379,43 @@ export default function SettingsScreen() {
             <AppText tone="muted">No archived templates.</AppText>
           ) : (
             <View style={styles.archivedList}>
-              {archivedWorkouts.map((workout) => (
-                <View
-                  key={workout.id}
-                  style={[
-                    styles.infoRow,
-                    {
-                      borderColor: theme.palette.border,
-                      backgroundColor: theme.palette.panelSoft,
-                    },
-                  ]}
-                >
-                  <View style={styles.archivedTextWrap}>
-                    <AppText variant="label">{workout.name}</AppText>
-                    <AppText variant="micro" tone="muted">
-                      Archived{" "}
-                      {workout.archivedAt
-                        ? archivedDateFormatter.format(new Date(workout.archivedAt))
-                        : "recently"}
-                    </AppText>
+              {archivedWorkouts.map((workout) => {
+                const workoutProvenance = getWorkoutEffectiveProvenance(workout);
+                const agentTint = getAgentCardTintStyle(theme, workoutProvenance);
+
+                return (
+                  <View
+                    key={workout.id}
+                    style={[
+                      styles.infoRow,
+                      {
+                        borderColor: theme.palette.border,
+                        backgroundColor: theme.palette.panelSoft,
+                      },
+                      agentTint,
+                    ]}
+                  >
+                    <View style={styles.archivedTextWrap}>
+                      <AppText variant="label">{workout.name}</AppText>
+                      <AgentBadge compact theme={theme} provenance={workoutProvenance} />
+                      <AppText variant="micro" tone="muted">
+                        Archived{" "}
+                        {workout.archivedAt
+                          ? archivedDateFormatter.format(new Date(workout.archivedAt))
+                          : "recently"}
+                      </AppText>
+                    </View>
+                    <NeonButton
+                      title="Restore"
+                      variant="ghost"
+                      onPress={() => {
+                        void restoreWorkout(workout.id);
+                      }}
+                      disabled={mutating}
+                    />
                   </View>
-                  <NeonButton
-                    title="Restore"
-                    variant="ghost"
-                    onPress={() => {
-                      void restoreWorkout(workout.id);
-                    }}
-                    disabled={mutating}
-                  />
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
         </View>
@@ -422,6 +440,37 @@ export default function SettingsScreen() {
               title="Open Backup Center"
               onPress={() => {
                 setShowBackupCenter(true);
+              }}
+            />
+          </View>
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            {
+              borderColor:
+                activeAgentChangeCount > 0
+                  ? `${theme.palette.accentSecondary}55`
+                  : theme.palette.border,
+              backgroundColor: theme.palette.panel,
+            },
+          ]}
+        >
+          <AppText variant="heading">Agent Changes</AppText>
+          <AppText tone="muted">
+            Review recent workout templates, sessions, sets, and notes created or edited by AI agents, and undo any single change or batch.
+          </AppText>
+
+          <View style={styles.backupActions}>
+            <NeonButton
+              title={
+                activeAgentChangeCount > 0
+                  ? `View Agent Changes (${activeAgentChangeCount})`
+                  : "View Agent Changes"
+              }
+              onPress={() => {
+                navigation.navigate("AgentChanges");
               }}
             />
           </View>

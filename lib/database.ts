@@ -8,10 +8,21 @@ import {
 
 import { DEFAULT_REST_SECONDS, QUICK_WORKOUT_ID, QUICK_WORKOUT_NAME } from '@/constants/workout';
 import { DEFAULT_THEME_ID, isThemeId, type ThemeId } from '@/constants/app-themes';
+import {
+  applyAgentOpsInDb,
+  listAgentChangeLogInDb,
+  runAgentProvenanceMigrations,
+  undoAgentBatchInDb,
+  undoAgentChangeInDb,
+} from '@/lib/agent-ops';
 import { createId } from '@/lib/id';
+import { normalizeAuthorSource } from '@/lib/provenance';
 import { DEFAULT_WEIGHT_UNIT, isWeightUnit, type WeightUnit } from '@/lib/weight';
 import type {
   ActiveWorkoutSession,
+  AgentChangeLogEntry,
+  AgentOp,
+  AgentOpAck,
   AppSettings,
   NewWorkoutInput,
   NewWorkoutSessionInput,
@@ -40,6 +51,9 @@ type WorkoutRow = {
   created_at: number;
   weeks_completed: number;
   archived_at: number | null;
+  source: string | null;
+  agent_name: string | null;
+  agent_modified_at: number | null;
 };
 
 type WorkoutExerciseRow = {
@@ -53,6 +67,9 @@ type WorkoutExerciseRow = {
   overload_increment_kg: number;
   sort_order: number;
   superset_with_exercise_id: string | null;
+  source: string | null;
+  agent_name: string | null;
+  agent_modified_at: number | null;
 };
 
 type WorkoutSessionRow = {
@@ -61,6 +78,9 @@ type WorkoutSessionRow = {
   performed_at: number;
   duration_ms: number | null;
   bodyweight_kg: number | null;
+  source: string | null;
+  agent_name: string | null;
+  agent_modified_at: number | null;
 };
 
 type WorkoutSessionSetRow = {
@@ -72,13 +92,20 @@ type WorkoutSessionSetRow = {
   reps: number;
   weight_kg: number;
   is_warmup: number;
+  source: string | null;
+  agent_name: string | null;
+  agent_modified_at: number | null;
 };
 
 type WorkoutSessionExerciseNoteRow = {
+  id: string;
   session_id: string;
   workout_exercise_id: string;
   exercise_name: string;
   note: string;
+  source: string | null;
+  agent_name: string | null;
+  agent_modified_at: number | null;
 };
 
 type ActiveWorkoutSessionRow = {
@@ -94,7 +121,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 async function getDatabase(): Promise<SQLiteDatabase> {
   if (!databasePromise) {
-    databasePromise = openDatabaseAsync(DB_NAME);
+    databasePromise = openDatabaseAsync(DB_NAME).then(async (db) => {
+      await db.execAsync('PRAGMA foreign_keys = ON;');
+      return db;
+    });
   }
 
   return databasePromise;
@@ -293,6 +323,7 @@ export async function initializeDatabase(): Promise<void> {
     await db.execAsync('ALTER TABLE workouts ADD COLUMN archived_at INTEGER;');
   }
 
+  await runAgentProvenanceMigrations(db);
   await normalizeWorkoutTemplateOrders(db);
 }
 
@@ -537,7 +568,16 @@ export async function listWorkouts(): Promise<Workout[]> {
   const [workoutRows, exerciseRows, sessionRows, sessionSetRows, noteRows] = await Promise.all([
     db.getAllAsync<WorkoutRow>(
       `
-        SELECT id, name, template_order, created_at, weeks_completed, archived_at
+        SELECT
+          id,
+          name,
+          template_order,
+          created_at,
+          weeks_completed,
+          archived_at,
+          source,
+          agent_name,
+          agent_modified_at
         FROM workouts
         ORDER BY template_order ASC, created_at DESC;
       `
@@ -554,7 +594,10 @@ export async function listWorkouts(): Promise<Workout[]> {
           start_weight_kg,
           overload_increment_kg,
           sort_order,
-          superset_with_exercise_id
+          superset_with_exercise_id,
+          source,
+          agent_name,
+          agent_modified_at
         FROM workout_exercises
         ORDER BY sort_order ASC;
       `
@@ -566,7 +609,10 @@ export async function listWorkouts(): Promise<Workout[]> {
           workout_id,
           performed_at,
           duration_ms,
-          bodyweight_kg
+          bodyweight_kg,
+          source,
+          agent_name,
+          agent_modified_at
         FROM workout_sessions
         ORDER BY performed_at DESC;
       `
@@ -581,14 +627,25 @@ export async function listWorkouts(): Promise<Workout[]> {
           set_number,
           reps,
           weight_kg,
-          is_warmup
+          is_warmup,
+          source,
+          agent_name,
+          agent_modified_at
         FROM workout_session_sets
         ORDER BY set_number ASC;
       `
     ),
     db.getAllAsync<WorkoutSessionExerciseNoteRow>(
       `
-        SELECT session_id, workout_exercise_id, exercise_name, note
+        SELECT
+          id,
+          session_id,
+          workout_exercise_id,
+          exercise_name,
+          note,
+          source,
+          agent_name,
+          agent_modified_at
         FROM workout_session_exercise_notes;
       `
     ),
@@ -610,6 +667,9 @@ export async function listWorkouts(): Promise<Workout[]> {
       overloadIncrementKg: row.overload_increment_kg,
       sortOrder: row.sort_order,
       supersetExerciseId: row.superset_with_exercise_id,
+      source: normalizeAuthorSource(row.source),
+      agentName: row.agent_name ?? null,
+      agentModifiedAt: row.agent_modified_at ?? null,
     };
 
     const existing = exerciseMap.get(row.workout_id);
@@ -632,6 +692,9 @@ export async function listWorkouts(): Promise<Workout[]> {
       reps: row.reps,
       weightKg: row.weight_kg,
       isWarmup: row.is_warmup === 1,
+      source: normalizeAuthorSource(row.source),
+      agentName: row.agent_name ?? null,
+      agentModifiedAt: row.agent_modified_at ?? null,
     };
 
     const existing = sessionSetMap.get(row.session_id);
@@ -647,9 +710,13 @@ export async function listWorkouts(): Promise<Workout[]> {
 
   noteRows.forEach((row) => {
     const mapped: WorkoutSessionExerciseNote = {
+      id: row.id,
       workoutExerciseId: row.workout_exercise_id,
       exerciseName: row.exercise_name,
       note: row.note,
+      source: normalizeAuthorSource(row.source),
+      agentName: row.agent_name ?? null,
+      agentModifiedAt: row.agent_modified_at ?? null,
     };
 
     const existing = noteMap.get(row.session_id);
@@ -673,6 +740,9 @@ export async function listWorkouts(): Promise<Workout[]> {
           ? Math.floor(row.duration_ms)
           : null,
       bodyweightKg: row.bodyweight_kg,
+      source: normalizeAuthorSource(row.source),
+      agentName: row.agent_name ?? null,
+      agentModifiedAt: row.agent_modified_at ?? null,
       sets: sessionSetMap.get(row.id) ?? [],
       exerciseNotes: noteMap.get(row.id) ?? [],
     };
@@ -693,6 +763,9 @@ export async function listWorkouts(): Promise<Workout[]> {
     createdAt: row.created_at,
     weeksCompleted: row.weeks_completed,
     archivedAt: row.archived_at,
+    source: normalizeAuthorSource(row.source),
+    agentName: row.agent_name ?? null,
+    agentModifiedAt: row.agent_modified_at ?? null,
     exercises: exerciseMap.get(row.id) ?? [],
     sessions: sessionMap.get(row.id) ?? [],
   }));
@@ -928,9 +1001,12 @@ export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
             start_weight_kg,
             overload_increment_kg,
             sort_order,
-            superset_with_exercise_id
+            superset_with_exercise_id,
+            source,
+            agent_name,
+            agent_modified_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         `,
         exerciseIds[index],
         input.id,
@@ -941,7 +1017,10 @@ export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
         exercise.startWeightKg,
         exercise.overloadIncrementKg,
         index,
-        supersetPartnerIds.get(index) ?? null
+        supersetPartnerIds.get(index) ?? null,
+        exercise.source ?? 'user',
+        exercise.agentName ?? null,
+        exercise.agentModifiedAt ?? null
       );
     }
   });
@@ -977,9 +1056,12 @@ export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Pr
             set_number,
             reps,
             weight_kg,
-            is_warmup
+            is_warmup,
+            source,
+            agent_name,
+            agent_modified_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         `,
         createId('session_set'),
         input.sessionId,
@@ -988,7 +1070,10 @@ export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Pr
         set.setNumber,
         set.reps,
         set.weightKg,
-        set.isWarmup ? 1 : 0
+        set.isWarmup ? 1 : 0,
+        set.source ?? 'user',
+        set.agentName ?? null,
+        set.agentModifiedAt ?? null
       );
     }
   });
@@ -1163,4 +1248,29 @@ export async function importDatabaseBackup(): Promise<boolean> {
 
     throw error;
   }
+}
+
+export async function applyAgentOps(ops: AgentOp[]): Promise<{
+  acks: AgentOpAck[];
+  appliedCount: number;
+  errorCount: number;
+  skippedDuplicateCount: number;
+}> {
+  const db = await getDatabase();
+  return applyAgentOpsInDb(db, ops);
+}
+
+export async function listAgentChangeLogs(limit = 100): Promise<AgentChangeLogEntry[]> {
+  const db = await getDatabase();
+  return listAgentChangeLogInDb(db, limit);
+}
+
+export async function undoAgentChange(changeLogId: string): Promise<boolean> {
+  const db = await getDatabase();
+  return undoAgentChangeInDb(db, changeLogId);
+}
+
+export async function undoAgentBatch(batchId: string): Promise<number> {
+  const db = await getDatabase();
+  return undoAgentBatchInDb(db, batchId);
 }

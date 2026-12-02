@@ -1,7 +1,9 @@
 import { View } from 'react-native';
 
+import { AgentBadge } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import type { AppTheme } from '@/constants/app-themes';
+import type { AuthorProvenance } from '@/types/workout';
 
 import { styles } from './ChartReadout.styles';
 
@@ -19,6 +21,7 @@ export function ChartReadout({
   detail,
   trend,
   isPr,
+  provenance,
 }: {
   theme: AppTheme;
   eyebrow: string;
@@ -26,6 +29,7 @@ export function ChartReadout({
   detail: string;
   trend?: ReadoutTrend;
   isPr?: boolean;
+  provenance?: Partial<AuthorProvenance> | null;
 }) {
   const detailTone = trend === 'up' ? 'success' : trend === 'down' ? 'danger' : 'muted';
   const arrow = trend === 'up' ? '▲ ' : trend === 'down' ? '▼ ' : '';
@@ -44,6 +48,7 @@ export function ChartReadout({
             </AppText>
           </View>
         ) : null}
+        <AgentBadge compact theme={theme} provenance={provenance} />
       </View>
       <AppText variant="micro" tone={detailTone} numberOfLines={1}>
         {arrow}

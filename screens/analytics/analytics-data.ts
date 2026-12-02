@@ -1,5 +1,11 @@
+import {
+  getSessionEffectiveProvenance,
+  isAgentTouched,
+  matchesSourceFilter,
+  type SourceFilter,
+} from '@/lib/provenance';
 import { convertKgToUnit, formatWeightFromKg, type WeightUnit } from '@/lib/weight';
-import type { Workout } from '@/types/workout';
+import type { AuthorProvenance, Workout } from '@/types/workout';
 
 export type RangeId = '1M' | '3M' | '6M' | '1Y' | 'ALL';
 
@@ -27,12 +33,15 @@ export type ExerciseSessionPoint = {
   setCount: number;
   bestSet: { weightKg: number; reps: number };
   values: Record<MetricId, number>;
+  provenance: AuthorProvenance;
 };
 
 export type ExerciseHistory = {
   name: string;
   metrics: MetricId[];
   lastPerformedAt: number;
+  hasAgentData: boolean;
+  latestAgentProvenance: AuthorProvenance | null;
   points: ExerciseSessionPoint[];
 };
 
@@ -40,6 +49,7 @@ export type BodyweightPoint = {
   sessionKey: string;
   performedAt: number;
   weightKg: number;
+  provenance: AuthorProvenance;
 };
 
 /** Epley estimate; a single rep is the lift itself. */
@@ -51,12 +61,20 @@ function estimateOneRepMaxKg(weightKg: number, reps: number): number {
   return reps === 1 ? weightKg : weightKg * (1 + reps / 30);
 }
 
-export function buildExerciseHistories(workouts: Workout[]): ExerciseHistory[] {
+export function buildExerciseHistories(
+  workouts: Workout[],
+  sourceFilter: SourceFilter = 'all'
+): ExerciseHistory[] {
   const byExercise = new Map<string, ExerciseSessionPoint[]>();
   const loadKinds = new Map<string, { positive: boolean; negative: boolean }>();
 
   workouts.forEach((workout) => {
     workout.sessions.forEach((session) => {
+      const sessionProvenance = getSessionEffectiveProvenance(session);
+      if (!matchesSourceFilter(sessionProvenance, sourceFilter)) {
+        return;
+      }
+
       const grouped = new Map<string, typeof session.sets>();
 
       session.sets.forEach((setEntry) => {
@@ -102,6 +120,15 @@ export function buildExerciseHistories(workouts: Workout[]): ExerciseHistory[] {
         kinds.negative ||= sets.some((setEntry) => setEntry.weightKg < 0);
         loadKinds.set(exerciseName, kinds);
 
+        const touchedSet = sets.find((s) => isAgentTouched(s));
+        const pointProvenance: AuthorProvenance = touchedSet
+          ? {
+              source: touchedSet.source,
+              agentName: touchedSet.agentName,
+              agentModifiedAt: touchedSet.agentModifiedAt,
+            }
+          : sessionProvenance;
+
         const point: ExerciseSessionPoint = {
           sessionKey: session.id,
           performedAt: session.performedAt,
@@ -109,6 +136,7 @@ export function buildExerciseHistories(workouts: Workout[]): ExerciseHistory[] {
           setCount: sets.length,
           bestSet: { weightKg: bestSet.weightKg, reps: bestSet.reps },
           values: { e1rm: e1rmKg, top: topSetKg, volume: volumeKg, reps: totalReps },
+          provenance: pointProvenance,
         };
 
         const series = byExercise.get(exerciseName);
@@ -134,10 +162,16 @@ export function buildExerciseHistories(workouts: Workout[]): ExerciseHistory[] {
         ? ['top', 'reps']
         : ['reps'];
 
+    const agentPoints = points.filter((p) => isAgentTouched(p.provenance));
+    const latestAgentProvenance =
+      agentPoints.length > 0 ? agentPoints[agentPoints.length - 1].provenance : null;
+
     histories.push({
       name,
       metrics,
       lastPerformedAt: points[points.length - 1].performedAt,
+      hasAgentData: agentPoints.length > 0,
+      latestAgentProvenance,
       points,
     });
   });
@@ -145,16 +179,25 @@ export function buildExerciseHistories(workouts: Workout[]): ExerciseHistory[] {
   return histories.sort((a, b) => b.lastPerformedAt - a.lastPerformedAt);
 }
 
-export function buildBodyweightSeries(workouts: Workout[]): BodyweightPoint[] {
+export function buildBodyweightSeries(
+  workouts: Workout[],
+  sourceFilter: SourceFilter = 'all'
+): BodyweightPoint[] {
   const points: BodyweightPoint[] = [];
 
   workouts.forEach((workout) => {
     workout.sessions.forEach((session) => {
+      const provenance = getSessionEffectiveProvenance(session);
+      if (!matchesSourceFilter(provenance, sourceFilter)) {
+        return;
+      }
+
       if (session.bodyweightKg !== null && session.bodyweightKg > 0) {
         points.push({
           sessionKey: session.id,
           performedAt: session.performedAt,
           weightKg: session.bodyweightKg,
+          provenance,
         });
       }
     });

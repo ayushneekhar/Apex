@@ -5,11 +5,19 @@ import { memo, useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AgentBadge, SourceFilterBar } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonGridBackground } from '@/components/ui/neon-grid-background';
 import type { AppTheme } from '@/constants/app-themes';
 import { designTokens } from '@/constants/design-system';
 import { useAppTheme } from '@/hooks/use-app-theme';
+import {
+  getAgentCardTintStyle,
+  getSessionEffectiveProvenance,
+  isAgentTouched,
+  matchesSourceFilter,
+  type SourceFilter,
+} from '@/lib/provenance';
 import {
   getWorkingSets,
   getWorkoutSessionVolumeKg,
@@ -19,7 +27,7 @@ import { getActiveWeekStreak, getWeekRuns } from '@/lib/streaks';
 import { formatWeightFromKg, type WeightUnit } from '@/lib/weight';
 import { useAppStore } from '@/store/use-app-store';
 import type { RootStackParamList } from '@/types/navigation';
-import type { WorkoutSession } from '@/types/workout';
+import type { AuthorProvenance, WorkoutSession } from '@/types/workout';
 
 import {
   CalendarHeatLayer,
@@ -50,6 +58,7 @@ type SessionRowData = {
   volumeKg: number;
   durationLabel: string | null;
   volumeLabel: string;
+  provenance: AuthorProvenance;
 };
 
 type SessionSection = {
@@ -195,6 +204,7 @@ function buildSessionRow(
     volumeKg,
     durationLabel: session.durationMs === null ? null : formatDuration(session.durationMs),
     volumeLabel: formatWeightFromKg(volumeKg, weightUnit),
+    provenance: getSessionEffectiveProvenance(session),
   };
 }
 
@@ -227,6 +237,7 @@ const SessionRow = memo(function SessionRow({
   onOpen: (workoutId: string, sessionId: string) => void;
 }) {
   const performedAt = new Date(row.performedAt);
+  const agentTint = getAgentCardTintStyle(theme, row.provenance);
 
   return (
     <Pressable
@@ -237,6 +248,7 @@ const SessionRow = memo(function SessionRow({
           borderColor: theme.palette.border,
           backgroundColor: pressed ? theme.palette.panelSoft : theme.palette.panel,
         },
+        !pressed ? agentTint : null,
       ]}
     >
       <View style={styles.sessionDate}>
@@ -253,6 +265,7 @@ const SessionRow = memo(function SessionRow({
           <AppText variant="label" numberOfLines={1} style={styles.sessionTitle}>
             {row.workoutName}
           </AppText>
+          <AgentBadge compact theme={theme} provenance={row.provenance} />
           <AppText variant="micro" tone="muted">
             {timeFormatter.format(performedAt)}
           </AppText>
@@ -304,29 +317,41 @@ export default function HistoryScreen() {
     getMonthStartTimestamp(Date.now())
   );
   const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [calendarGridWidth, setCalendarGridWidth] = useState(0);
 
-  const rows = useMemo(() => {
-    const allRows: SessionRowData[] = [];
+  const allRows = useMemo(() => {
+    const collected: SessionRowData[] = [];
 
     workouts.forEach((workout) => {
       workout.sessions.forEach((session) => {
-        allRows.push(buildSessionRow(workout.id, workout.name, session, weightUnit));
+        collected.push(buildSessionRow(workout.id, workout.name, session, weightUnit));
       });
     });
 
-    return allRows.sort((a, b) => b.performedAt - a.performedAt);
+    return collected.sort((a, b) => b.performedAt - a.performedAt);
   }, [weightUnit, workouts]);
 
-  const todayKey = toLocalDateKey(Date.now());
+  const agentSessionCount = useMemo(
+    () => allRows.filter((row) => isAgentTouched(row.provenance)).length,
+    [allRows]
+  );
+
+  const rows = useMemo(
+    () => allRows.filter((row) => matchesSourceFilter(row.provenance, sourceFilter)),
+    [allRows, sourceFilter]
+  );
+
+  const [nowTimestamp] = useState(() => Date.now());
+  const todayKey = toLocalDateKey(nowTimestamp);
   const dayIntensities = useMemo(() => getDayIntensities(rows), [rows]);
   const weekRuns = useMemo(
-    () => getWeekRuns(rows.map((row) => row.performedAt), Date.now()),
-    [rows]
+    () => getWeekRuns(rows.map((row) => row.performedAt), nowTimestamp),
+    [nowTimestamp, rows]
   );
   const weekStreak = getActiveWeekStreak(weekRuns);
 
-  const currentMonthKey = toLocalMonthKey(Date.now());
+  const currentMonthKey = toLocalMonthKey(nowTimestamp);
   const calendarWeeks = useMemo(
     () => buildCalendarWeeks(calendarMonthStartTimestamp, dayIntensities, todayKey),
     [calendarMonthStartTimestamp, dayIntensities, todayKey]
@@ -397,6 +422,18 @@ export default function HistoryScreen() {
           <AppText variant="title">History</AppText>
           <AppText tone="muted">Tap a session to review or edit it.</AppText>
         </View>
+
+        {allRows.length > 0 ? (
+          <SourceFilterBar
+            theme={theme}
+            value={sourceFilter}
+            onChange={(next) => {
+              setSourceFilter(next);
+              setSelectedDayKey(null);
+            }}
+            agentCount={agentSessionCount}
+          />
+        ) : null}
 
         <View
           style={[

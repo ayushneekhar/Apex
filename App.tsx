@@ -43,7 +43,10 @@ import {
   configureRestNotifications,
   syncRestCompleteNotification,
 } from "@/lib/rest-notifications";
-import { syncOnForegroundIfNeeded } from "@/lib/server-sync";
+import {
+  registerSyncDataChangedHandler,
+  syncOnForegroundIfNeeded,
+} from "@/lib/server-sync";
 import {
   checkNitroOtaForUpdates,
   confirmNitroOtaBundleIfAvailable,
@@ -52,6 +55,7 @@ import {
   subscribeNitroOtaRollbacks,
   type NitroOtaUpdateCheck,
 } from "@/lib/nitro-ota";
+import AgentChangesScreen from "@/screens/AgentChangesScreen";
 import AnalyticsScreen from "@/screens/AnalyticsScreen";
 import HistoryScreen from "@/screens/HistoryScreen";
 import SessionDetailScreen from "@/screens/SessionDetailScreen";
@@ -221,6 +225,7 @@ export default function App() {
   const bootstrapError = useAppStore((state) => state.error);
   const hydrated = useAppStore((state) => state.hydrated);
   const bootstrap = useAppStore((state) => state.bootstrap);
+  const reloadFromSync = useAppStore((state) => state.reloadFromSync);
   const activeRestTimer = useAppStore(
     (state) => state.activeSession?.restTimer ?? null
   );
@@ -282,6 +287,7 @@ export default function App() {
       return;
     }
 
+    const unsubscribeSyncReload = registerSyncDataChangedHandler(reloadFromSync);
     void syncOnForegroundIfNeeded();
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
@@ -289,8 +295,11 @@ export default function App() {
       }
     });
 
-    return () => subscription.remove();
-  }, [appReady]);
+    return () => {
+      unsubscribeSyncReload();
+      subscription.remove();
+    };
+  }, [appReady, reloadFromSync]);
 
   useEffect(() => {
     if (!appReady) {
@@ -419,6 +428,10 @@ export default function App() {
               <RootStack.Screen
                 name="WorkoutTemplateEditor"
                 component={WorkoutTemplateEditorScreen}
+              />
+              <RootStack.Screen
+                name="AgentChanges"
+                component={AgentChangesScreen}
               />
             </RootStack.Navigator>
           </NavigationContainer>

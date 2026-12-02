@@ -3,10 +3,12 @@ import { View } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { SourceFilterBar } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonGridBackground } from '@/components/ui/neon-grid-background';
 import { designTokens } from '@/constants/design-system';
 import { useAppTheme } from '@/hooks/use-app-theme';
+import { getSessionEffectiveProvenance, isAgentTouched, type SourceFilter } from '@/lib/provenance';
 import { useAppStore } from '@/store/use-app-store';
 import {
   type ExerciseHistory,
@@ -42,15 +44,36 @@ export default function AnalyticsScreen() {
   const unit = useAppStore((state) => state.settings.weightUnit);
 
   const [range, setRange] = useState<RangeId>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [preferredMetric, setPreferredMetric] = useState<MetricId>('e1rm');
 
   const scrollRef = useRef<ScrollView>(null);
   const progressCardY = useRef(0);
 
-  const histories = useMemo(() => buildExerciseHistories(workouts), [workouts]);
-  const bodyweightSeries = useMemo(() => buildBodyweightSeries(workouts), [workouts]);
-  const rangeStart = useMemo(() => getRangeStart(range, Date.now()), [range]);
+  const agentSessionCount = useMemo(
+    () =>
+      workouts.reduce(
+        (sum, workout) =>
+          sum +
+          workout.sessions.filter((session) =>
+            isAgentTouched(getSessionEffectiveProvenance(session))
+          ).length,
+        0
+      ),
+    [workouts]
+  );
+
+  const histories = useMemo(
+    () => buildExerciseHistories(workouts, sourceFilter),
+    [sourceFilter, workouts]
+  );
+  const bodyweightSeries = useMemo(
+    () => buildBodyweightSeries(workouts, sourceFilter),
+    [sourceFilter, workouts]
+  );
+  const [rangeNow] = useState(() => Date.now());
+  const rangeStart = useMemo(() => getRangeStart(range, rangeNow), [range, rangeNow]);
 
   const selectedIndex = Math.max(
     0,
@@ -120,6 +143,12 @@ export default function AnalyticsScreen() {
             options={RANGE_OPTIONS}
             value={range}
             onChange={setRange}
+          />
+          <SourceFilterBar
+            theme={theme}
+            value={sourceFilter}
+            onChange={setSourceFilter}
+            agentCount={agentSessionCount}
           />
         </View>
 

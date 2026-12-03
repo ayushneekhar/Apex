@@ -31,7 +31,7 @@ function SessionSetBox({
   const completed = setEntry.actualReps > 0;
   const setWeight = formatWeightFromKg(
     Math.abs(setEntry.actualWeightKg),
-    controller.settings.weightUnit
+    controller.effectiveWeightUnit
   );
   const setIsAssisted = isAssistedWeightKg(setEntry.actualWeightKg);
   // Warm-ups read as secondary: dimmer border, no accent until done.
@@ -125,7 +125,7 @@ export function SessionExerciseList({
 }: {
   controller: WorkoutsScreenController;
 }) {
-  const { activeSession, theme, settings } = controller;
+  const { activeSession, theme } = controller;
 
   if (!activeSession) {
     return null;
@@ -275,7 +275,7 @@ export function SessionExerciseList({
                 </View>
               </View>
               <AppText variant="micro" tone="muted">
-                Target {formatWeightFromKg(Math.abs(group.targetWeightKg), settings.weightUnit)}
+                Target {formatWeightFromKg(Math.abs(group.targetWeightKg), controller.effectiveWeightUnit)}
                 {groupIsAssisted ? ' assisted' : ''}
                 {group.supersetExerciseName ? ` • Superset with ${group.supersetExerciseName}` : ''}
                 {' • '}Rest {formatDuration(group.restSeconds * 1000)}

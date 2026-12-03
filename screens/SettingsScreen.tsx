@@ -36,8 +36,13 @@ export default function SettingsScreen() {
 
   const settings = useAppStore((state) => state.settings);
   const workouts = useAppStore((state) => state.workouts);
+  const gyms = useAppStore((state) => state.gyms);
   const agentChanges = useAppStore((state) => state.agentChanges);
   const mutating = useAppStore((state) => state.mutating);
+  const defaultGym = useMemo(
+    () => gyms.find((gym) => gym.isDefault) ?? null,
+    [gyms]
+  );
   const activeAgentChangeCount = useMemo(
     () => agentChanges.filter((item) => item.undoneAt === null).length,
     [agentChanges]
@@ -330,6 +335,64 @@ export default function SettingsScreen() {
               </AppText>
               <AppText tone="accent">{defaultIncrement}</AppText>
             </View>
+          </View>
+        </View>
+
+        <View
+          style={[
+            styles.card,
+            {
+              borderColor: theme.palette.border,
+              backgroundColor: theme.palette.panel,
+            },
+          ]}
+        >
+          <AppText variant="heading">Gyms & Locations</AppText>
+          <AppText tone="muted">
+            Save gyms with GPS auto-detection, barbell/plate & stack weights, and per-gym default templates.
+          </AppText>
+
+          <View style={styles.infoList}>
+            <View
+              style={[
+                styles.infoRow,
+                {
+                  borderColor: theme.palette.border,
+                  backgroundColor: theme.palette.panelSoft,
+                },
+              ]}
+            >
+              <AppText variant="micro" tone="muted">
+                Saved gyms
+              </AppText>
+              <AppText>{gyms.length}</AppText>
+            </View>
+
+            {defaultGym ? (
+              <View
+                style={[
+                  styles.infoRow,
+                  {
+                    borderColor: theme.palette.border,
+                    backgroundColor: theme.palette.panelSoft,
+                  },
+                ]}
+              >
+                <AppText variant="micro" tone="muted">
+                  Default fallback
+                </AppText>
+                <AppText tone="accent">{defaultGym.name}</AppText>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.backupActions}>
+            <NeonButton
+              title={gyms.length > 0 ? `Manage Gyms (${gyms.length})` : "Set Up Gyms"}
+              onPress={() => {
+                navigation.navigate("Gyms");
+              }}
+            />
           </View>
         </View>
 

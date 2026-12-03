@@ -17,7 +17,7 @@ export function SessionSummaryCard({
 }: {
   controller: WorkoutsScreenController;
 }) {
-  const { activeSession, theme, settings } = controller;
+  const { activeSession, theme } = controller;
 
   if (!activeSession) {
     return null;
@@ -136,7 +136,7 @@ export function SessionSummaryCard({
           label="Total Lifted"
           value={formatWeightFromKg(
             controller.totalSessionVolumeKg,
-            settings.weightUnit
+            controller.effectiveWeightUnit
           )}
         />
         <StatCell

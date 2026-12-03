@@ -65,6 +65,30 @@ export const styles = StyleSheet.create({
   bodyweightInput: {
     width: 110,
   },
+  locationChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  locationChip: {
+    borderWidth: border.thin,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  locationCard: {
+    borderWidth: border.thin,
+    borderRadius: radii.panel,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.lg,
+    gap: spacing.xs,
+  },
+  locationHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
   noteLine: {
     flexDirection: 'row',
     alignItems: 'flex-start',

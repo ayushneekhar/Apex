@@ -28,6 +28,16 @@ export const styles = StyleSheet.create({
     overflow: 'hidden',
     gap: spacing.xs,
   },
+  sessionHeaderTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  gymPillWrap: {
+    flex: 1,
+    maxWidth: 230,
+  },
   backButton: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -1175,6 +1175,18 @@
     parse-png "^2.1.0"
     semver "^7.6.0"
 
+"@expo/image-utils@^0.11.7":
+  version "0.11.7"
+  resolved "https://registry.yarnpkg.com/@expo/image-utils/-/image-utils-0.11.7.tgz#79cfacc289cae0459446497726ed0fcc113e47c0"
+  integrity sha512-3tkOvjo9N6XXcvpTmw7GnesLZrfnEuaVS4vMU+7AOf7vtxBwSiuknFvLyuyHIZ/Hzw0WojbMIMFc0qW3e11ciQ==
+  dependencies:
+    "@expo/require-utils" "^57.0.7"
+    "@expo/spawn-async" "^1.8.0"
+    chalk "^4.0.0"
+    jimp-compact "0.16.1"
+    parse-png "^2.1.0"
+    semver "^7.6.0"
+
 "@expo/inline-modules@^0.1.7":
   version "0.1.7"
   resolved "https://registry.yarnpkg.com/@expo/inline-modules/-/inline-modules-0.1.7.tgz#43bc725ce4993496693040d30c36c38fe542cdd8"
@@ -1316,6 +1328,15 @@
   version "57.0.5"
   resolved "https://registry.yarnpkg.com/@expo/require-utils/-/require-utils-57.0.5.tgz#bde8d170b0b53fa1cd77aa73a305e5a16f4229a3"
   integrity sha512-kTAXj9lDFEIPMsbAOGCGbjBbMF0oi7CqkYM79KOX0DDD9wSwXmlKL1z2h8OwsrBf7mbOo2DjlRvZu4BEjrIxGw==
+  dependencies:
+    "@babel/code-frame" "^7.20.0"
+    "@babel/core" "^7.25.2"
+    "@babel/plugin-transform-modules-commonjs" "^7.24.8"
+
+"@expo/require-utils@^57.0.7":
+  version "57.0.7"
+  resolved "https://registry.yarnpkg.com/@expo/require-utils/-/require-utils-57.0.7.tgz#db5e430c2e80b1ce909abc57825f2ec9c5c6e771"
+  integrity sha512-mZGG9A81/i+vuJbinvVCOmEA4KI3yekUnsQvcSKx2hRPHqbCuNA/kp+y6j1tp1wlW1EBydft5/NqAUVMpO9J9A==
   dependencies:
     "@babel/code-frame" "^7.20.0"
     "@babel/core" "^7.25.2"
@@ -3840,6 +3861,13 @@ expo-linking@~57.0.11:
   dependencies:
     expo-constants "~57.0.19"
     invariant "^2.2.4"
+
+expo-location@~57.0.20:
+  version "57.0.24"
+  resolved "https://registry.yarnpkg.com/expo-location/-/expo-location-57.0.24.tgz#d1cceec0f7738c07a9e7b55802f51335b7ff23ac"
+  integrity sha512-a4YWAOWda7kUt8V2bFEmaFccpUv015G+qCC4M1+icxaVAIP1e7JpBXLctk0jeRSC5ZsALZ0awSE6xx6JoXTb3w==
+  dependencies:
+    "@expo/image-utils" "^0.11.7"
 
 expo-modules-autolinking@~57.0.13:
   version "57.0.13"

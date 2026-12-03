@@ -1,9 +1,11 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useMemo, useState } from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 
 import { SourceFilterBar } from '@/components/ui/agent-badge';
 import { AppText } from '@/components/ui/app-text';
 import { NeonButton } from '@/components/ui/neon-button';
+import { designTokens } from '@/constants/design-system';
 import {
   getWorkoutEffectiveProvenance,
   isAgentTouched,
@@ -72,11 +74,50 @@ export function SavedWorkoutsSection({
       <View style={styles.sectionHeader}>
         <AppText variant="heading">Saved Workouts</AppText>
         <AppText variant="micro" tone="muted">
-          {sourceFilter === 'all'
+          {sourceFilter === 'all' && !controller.isGymTemplateFiltering
             ? `${controller.workouts.length} total`
             : `${displayedWorkouts.length} of ${controller.workouts.length}`}
         </AppText>
       </View>
+
+      {controller.activeGym &&
+      controller.activeGym.settings.templateMode === 'filter' &&
+      controller.gymTemplateIdSet.size > 0 &&
+      (controller.hiddenGymTemplateCount > 0 || controller.showAllGymTemplates) ? (
+        <View
+          style={[
+            styles.gymFilterRow,
+            {
+              borderColor: `${theme.palette.accent}55`,
+              backgroundColor: `${theme.palette.accent}12`,
+            },
+          ]}
+        >
+          <View style={styles.gymFilterLeft}>
+            <Ionicons name="location-outline" size={14} color={theme.palette.accent} />
+            <AppText variant="micro" tone="accent" numberOfLines={1} style={{ flex: 1 }}>
+              {controller.showAllGymTemplates
+                ? `Showing all templates (${controller.activeGym.name})`
+                : `Filtered for ${controller.activeGym.name} (+${controller.hiddenGymTemplateCount} hidden)`}
+            </AppText>
+          </View>
+          <Pressable
+            onPress={() => controller.setShowAllGymTemplates((prev) => !prev)}
+            style={({ pressed }) => [
+              styles.gymFilterToggle,
+              {
+                borderColor: theme.palette.accent,
+                backgroundColor: theme.palette.panel,
+                opacity: pressed ? designTokens.opacity.pressedSoft : 1,
+              },
+            ]}
+          >
+            <AppText variant="micro" tone="accent">
+              {controller.showAllGymTemplates ? 'Gym only' : 'Show all'}
+            </AppText>
+          </Pressable>
+        </View>
+      ) : null}
 
       {controller.orderedWorkouts.length > 0 ? (
         <SourceFilterBar

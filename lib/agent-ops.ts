@@ -59,6 +59,10 @@ type DbSessionRow = {
   performed_at: number;
   duration_ms: number | null;
   bodyweight_kg: number | null;
+  gym_id?: string | null;
+  location_name?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   source: string;
   agent_name: string | null;
   agent_modified_at: number | null;
@@ -143,7 +147,13 @@ export async function runAgentProvenanceMigrations(db: SqliteExecutor): Promise<
 
   await ensureColumns(db, 'workouts', provenanceColumns);
   await ensureColumns(db, 'workout_exercises', provenanceColumns);
-  await ensureColumns(db, 'workout_sessions', provenanceColumns);
+  await ensureColumns(db, 'workout_sessions', [
+    ...provenanceColumns,
+    { name: 'gym_id', ddl: 'gym_id TEXT' },
+    { name: 'location_name', ddl: 'location_name TEXT' },
+    { name: 'latitude', ddl: 'latitude REAL' },
+    { name: 'longitude', ddl: 'longitude REAL' },
+  ]);
   await ensureColumns(db, 'workout_session_sets', provenanceColumns);
   await ensureColumns(db, 'workout_session_exercise_notes', provenanceColumns);
 
@@ -421,15 +431,20 @@ async function insertSessionRowExact(db: SqliteExecutor, row: DbSessionRow): Pro
     `
       INSERT OR REPLACE INTO workout_sessions (
         id, workout_id, performed_at, duration_ms, bodyweight_kg,
+        gym_id, location_name, latitude, longitude,
         source, agent_name, agent_modified_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     `,
     row.id,
     row.workout_id,
     row.performed_at,
     row.duration_ms,
     row.bodyweight_kg,
+    row.gym_id ?? null,
+    row.location_name ?? null,
+    row.latitude ?? null,
+    row.longitude ?? null,
     row.source,
     row.agent_name,
     row.agent_modified_at
@@ -780,6 +795,7 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
         `
           UPDATE workout_sessions
           SET workout_id = ?, performed_at = ?, duration_ms = ?, bodyweight_kg = ?,
+              gym_id = ?, location_name = ?, latitude = ?, longitude = ?,
               source = ?, agent_name = ?, agent_modified_at = ?
           WHERE id = ?;
         `,
@@ -787,6 +803,10 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
         session.performed_at,
         session.duration_ms,
         session.bodyweight_kg,
+        session.gym_id ?? null,
+        session.location_name ?? null,
+        session.latitude ?? null,
+        session.longitude ?? null,
         session.source,
         session.agent_name,
         session.agent_modified_at,
@@ -1809,6 +1829,22 @@ async function executeOpInTx(
         payload.bodyweightKg === undefined || payload.bodyweightKg === null
           ? null
           : asFiniteNumber(payload.bodyweightKg, 'bodyweightKg');
+      const gymId =
+        typeof payload.gymId === 'string' && payload.gymId.trim().length > 0
+          ? payload.gymId.trim()
+          : null;
+      const locationName =
+        typeof payload.locationName === 'string' && payload.locationName.trim().length > 0
+          ? payload.locationName.trim()
+          : null;
+      const latitude =
+        payload.latitude === undefined || payload.latitude === null
+          ? null
+          : asFiniteNumber(payload.latitude, 'latitude');
+      const longitude =
+        payload.longitude === undefined || payload.longitude === null
+          ? null
+          : asFiniteNumber(payload.longitude, 'longitude');
 
       if (!Array.isArray(payload.sets) || payload.sets.length === 0) {
         throw new Error('sets must be a non-empty array.');
@@ -1818,15 +1854,20 @@ async function executeOpInTx(
         `
           INSERT INTO workout_sessions (
             id, workout_id, performed_at, duration_ms, bodyweight_kg,
+            gym_id, location_name, latitude, longitude,
             source, agent_name, agent_modified_at
           )
-          VALUES (?, ?, ?, ?, ?, 'agent', ?, ?);
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent', ?, ?);
         `,
         sessionId,
         workoutId,
         performedAt,
         durationMs,
         bodyweightKg,
+        gymId,
+        locationName,
+        latitude,
+        longitude,
         agentName,
         now
       );
@@ -1974,6 +2015,34 @@ async function executeOpInTx(
             ? null
             : asFiniteNumber(payload.bodyweightKg, 'bodyweightKg')
           : beforeSession.bodyweight_kg;
+      const nextGymId =
+        'gymId' in payload
+          ? payload.gymId === null
+            ? null
+            : typeof payload.gymId === 'string' && payload.gymId.trim().length > 0
+              ? payload.gymId.trim()
+              : null
+          : (beforeSession.gym_id ?? null);
+      const nextLocationName =
+        'locationName' in payload
+          ? payload.locationName === null
+            ? null
+            : typeof payload.locationName === 'string' && payload.locationName.trim().length > 0
+              ? payload.locationName.trim()
+              : null
+          : (beforeSession.location_name ?? null);
+      const nextLatitude =
+        'latitude' in payload
+          ? payload.latitude === null
+            ? null
+            : asFiniteNumber(payload.latitude, 'latitude')
+          : (beforeSession.latitude ?? null);
+      const nextLongitude =
+        'longitude' in payload
+          ? payload.longitude === null
+            ? null
+            : asFiniteNumber(payload.longitude, 'longitude')
+          : (beforeSession.longitude ?? null);
 
       const replacingSets = payload.sets !== undefined;
       const replacingNotes = payload.notes !== undefined;
@@ -1991,6 +2060,7 @@ async function executeOpInTx(
         `
           UPDATE workout_sessions
           SET workout_id = ?, performed_at = ?, duration_ms = ?, bodyweight_kg = ?,
+              gym_id = ?, location_name = ?, latitude = ?, longitude = ?,
               agent_name = ?, agent_modified_at = ?
           WHERE id = ?;
         `,
@@ -1998,6 +2068,10 @@ async function executeOpInTx(
         nextPerformedAt,
         nextDurationMs,
         nextBodyweightKg,
+        nextGymId,
+        nextLocationName,
+        nextLatitude,
+        nextLongitude,
         agentName,
         now,
         sessionId

@@ -36,6 +36,7 @@ export type LevelProgress = {
 
 export type WorkoutSummary = {
   workoutName: string;
+  locationName: string | null;
   sessionNumber: number;
   durationMs: number | null;
   volumeKg: number;
@@ -168,6 +169,7 @@ export function buildWorkoutSummary(
 
   return {
     workoutName: workout.name,
+    locationName: session.locationName ?? null,
     sessionNumber: earlierSessions.length + 1,
     durationMs: session.durationMs,
     volumeKg,

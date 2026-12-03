@@ -561,6 +561,7 @@ export function useWorkoutSessionSetActionsController({
     handleSetRepScrubCommit,
 
     customSetId,
+    customSetEntry,
     customSetEditMode,
     customSetRepsInput,
     customSetWeightInput,

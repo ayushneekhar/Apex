@@ -13,4 +13,8 @@ export type RootStackParamList = {
     workoutId: string;
   };
   AgentChanges: undefined;
+  Gyms: undefined;
+  GymEditor: {
+    gymId?: string;
+  } | undefined;
 };

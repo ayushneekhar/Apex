@@ -28,6 +28,7 @@ export function SavedWorkoutCard({ controller, workout }: Props) {
   const { theme, activeSession, lastCompletedWorkout, nextScheduledWorkout } = controller;
   const isPreviousWorkout = lastCompletedWorkout?.workoutId === workout.id;
   const isNextWorkout = nextScheduledWorkout?.id === workout.id;
+  const isGymDefaultTemplate = controller.gymTemplateIdSet.has(workout.id);
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [isApplyingOverload, setIsApplyingOverload] = useState(false);
@@ -116,6 +117,22 @@ export function SavedWorkoutCard({ controller, workout }: Props) {
               <AppText variant="heading">{workout.name}</AppText>
               <View style={styles.templateMarkerRow}>
                 <AgentBadge compact theme={theme} provenance={workoutProvenance} />
+                {isGymDefaultTemplate && controller.activeGym ? (
+                  <View
+                    style={[
+                      styles.templateMarker,
+                      {
+                        borderColor: `${theme.palette.accent}55`,
+                        backgroundColor: `${theme.palette.accent}18`,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="location" size={10} color={theme.palette.accent} />
+                    <AppText variant="micro" style={{ color: theme.palette.accent }}>
+                      Gym
+                    </AppText>
+                  </View>
+                ) : null}
                 {isPreviousWorkout ? (
                   <View
                     style={[

@@ -57,6 +57,8 @@ import {
 } from "@/lib/nitro-ota";
 import AgentChangesScreen from "@/screens/AgentChangesScreen";
 import AnalyticsScreen from "@/screens/AnalyticsScreen";
+import GymEditorScreen from "@/screens/GymEditorScreen";
+import GymsScreen from "@/screens/GymsScreen";
 import HistoryScreen from "@/screens/HistoryScreen";
 import SessionDetailScreen from "@/screens/SessionDetailScreen";
 import SettingsScreen from "@/screens/SettingsScreen";
@@ -432,6 +434,14 @@ export default function App() {
               <RootStack.Screen
                 name="AgentChanges"
                 component={AgentChangesScreen}
+              />
+              <RootStack.Screen
+                name="Gyms"
+                component={GymsScreen}
+              />
+              <RootStack.Screen
+                name="GymEditor"
+                component={GymEditorScreen}
               />
             </RootStack.Navigator>
           </NavigationContainer>

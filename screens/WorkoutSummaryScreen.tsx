@@ -236,7 +236,9 @@ export default function WorkoutSummaryScreen() {
       >
         <Animated.View entering={enterAt(step++)} style={styles.hero}>
           <AppText variant="micro" tone="muted" numberOfLines={1}>
-            {summary.workoutName}
+            {summary.locationName
+              ? `${summary.workoutName} · ${summary.locationName}`
+              : summary.workoutName}
           </AppText>
           <AppText variant="heading" tone="accent">
             Complete

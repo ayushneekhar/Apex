@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, ScrollView } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 import Animated, { Easing, SlideInRight, SlideOutRight } from 'react-native-reanimated';
 
 import { AppText } from '@/components/ui/app-text';
+import { GymSwitcherPill } from '@/components/ui/gym-switcher-pill';
 import { NeonGridBackground } from '@/components/ui/neon-grid-background';
 import { designTokens } from '@/constants/design-system';
 
@@ -71,20 +72,43 @@ export function ActiveSessionOverlay({
             controller.sessionHeaderAnimatedStyle,
           ]}
         >
-          <Pressable
-            onPress={controller.closeSessionScreen}
-            style={({ pressed }) => [
-              styles.backButton,
-              { opacity: pressed ? opacity.pressedSoft : 1 },
-            ]}
-          >
-            <Ionicons
-              name="chevron-back"
-              size={sizes.iconSmall}
-              color={theme.palette.textPrimary}
-            />
-            <AppText variant="label">Workouts</AppText>
-          </Pressable>
+          <View style={styles.sessionHeaderTopRow}>
+            <Pressable
+              onPress={controller.closeSessionScreen}
+              style={({ pressed }) => [
+                styles.backButton,
+                { opacity: pressed ? opacity.pressedSoft : 1 },
+              ]}
+            >
+              <Ionicons
+                name="chevron-back"
+                size={sizes.iconSmall}
+                color={theme.palette.textPrimary}
+              />
+              <AppText variant="label">Workouts</AppText>
+            </Pressable>
+
+            <View style={styles.gymPillWrap}>
+              <GymSwitcherPill
+                compact
+                theme={theme}
+                gyms={controller.gyms}
+                activeGym={controller.activeGym}
+                fallbackLocationName={activeSession.locationName}
+                globalWeightUnit={controller.settings.weightUnit}
+                selectionMode={controller.gymSelectionMode}
+                detectionStatus={controller.gymDetectionStatus}
+                detectedCoords={controller.detectedCoords}
+                detectedDistanceMeters={controller.detectedDistanceMeters}
+                onSelectGym={controller.selectGym}
+                onDetectGps={controller.handleDetectCurrentGym}
+                onManageGyms={() => {
+                  controller.closeSessionScreen();
+                  controller.openGymsManager();
+                }}
+              />
+            </View>
+          </View>
 
           <Animated.View
             pointerEvents={controller.shouldCompactSessionHeader ? 'none' : 'auto'}

@@ -1,9 +1,13 @@
-import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { useMemo } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useAnimatedStyle } from "react-native-reanimated";
 
 import { useAppTheme } from "@/hooks/use-app-theme";
+import {
+  applyGymTemplatesToWorkouts,
+  getEffectiveWeightUnit,
+} from "@/lib/gyms";
 import {
   formatWeightFromKg,
   getDefaultWeeklyIncrementKg,
@@ -28,12 +32,20 @@ export function useWorkoutsScreenController() {
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   const workouts = useAppStore((state) => state.workouts);
+  const gyms = useAppStore((state) => state.gyms);
+  const selectedGymId = useAppStore((state) => state.selectedGymId);
+  const gymSelectionMode = useAppStore((state) => state.gymSelectionMode);
+  const gymDetectionStatus = useAppStore((state) => state.gymDetectionStatus);
+  const detectedCoords = useAppStore((state) => state.detectedCoords);
+  const detectedDistanceMeters = useAppStore((state) => state.detectedDistanceMeters);
   const settings = useAppStore((state) => state.settings);
   const mutating = useAppStore((state) => state.mutating);
   const error = useAppStore((state) => state.error);
   const activeSession = useAppStore((state) => state.activeSession);
 
   const clearError = useAppStore((state) => state.clearError);
+  const selectGym = useAppStore((state) => state.selectGym);
+  const detectCurrentGym = useAppStore((state) => state.detectCurrentGym);
   const applyWeeklyOverload = useAppStore((state) => state.applyWeeklyOverload);
   const archiveWorkout = useAppStore((state) => state.archiveWorkout);
 
@@ -71,6 +83,64 @@ export function useWorkoutsScreenController() {
   );
   const editWorkout = useAppStore((state) => state.editWorkout);
 
+  const [showAllForGymId, setShowAllForGymId] = useState<string | null>(null);
+  const lastAutoDetectAtRef = useRef(0);
+
+  const activeGym = useMemo(() => {
+    const targetId = activeSession ? activeSession.gymId : selectedGymId;
+    if (!targetId) {
+      return null;
+    }
+    return gyms.find((gym) => gym.id === targetId) ?? null;
+  }, [activeSession, gyms, selectedGymId]);
+
+  const showAllGymTemplates =
+    activeGym !== null && showAllForGymId === activeGym.id;
+
+  const setShowAllGymTemplates = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (!activeGym) {
+        setShowAllForGymId(null);
+        return;
+      }
+      setShowAllForGymId((currentId) => {
+        const currentValue = currentId === activeGym.id;
+        const resolved = typeof next === "function" ? next(currentValue) : next;
+        return resolved ? activeGym.id : null;
+      });
+    },
+    [activeGym]
+  );
+
+  const effectiveWeightUnit = useMemo(
+    () => getEffectiveWeightUnit(settings.weightUnit, activeGym),
+    [activeGym, settings.weightUnit]
+  );
+
+  // Silently auto-detect nearest gym when entering Workouts screen (non-blocking).
+  useFocusEffect(
+    useCallback(() => {
+      if (gymSelectionMode !== "auto") {
+        return;
+      }
+      const hasGpsGym = gyms.some(
+        (gym) => gym.latitude !== null && gym.longitude !== null
+      );
+      if (!hasGpsGym) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastAutoDetectAtRef.current < 30_000) {
+        return;
+      }
+      lastAutoDetectAtRef.current = now;
+      void detectCurrentGym({
+        requestPermission: false,
+        attachToActiveSession: Boolean(activeSession),
+      });
+    }, [activeSession, detectCurrentGym, gymSelectionMode, gyms])
+  );
+
   const activeWorkouts = useMemo(
     () =>
       workouts.filter(
@@ -82,15 +152,15 @@ export function useWorkoutsScreenController() {
   const defaultOverload = useMemo(
     () =>
       formatWeightFromKg(
-        getDefaultWeeklyIncrementKg(settings.weightUnit),
-        settings.weightUnit
+        getDefaultWeeklyIncrementKg(effectiveWeightUnit),
+        effectiveWeightUnit
       ),
-    [settings.weightUnit]
+    [effectiveWeightUnit]
   );
 
   const sessionUi = useWorkoutSessionUiController({
     activeSession,
-    weightUnit: settings.weightUnit,
+    weightUnit: effectiveWeightUnit,
     clearStoreError: clearError,
     startWorkoutSession,
     startEmptyWorkoutSession,
@@ -102,7 +172,7 @@ export function useWorkoutsScreenController() {
   const sessionSetActions = useWorkoutSessionSetActionsController({
     activeSession,
     workouts,
-    weightUnit: settings.weightUnit,
+    weightUnit: effectiveWeightUnit,
     now: sessionUi.now,
     setSessionActionError: sessionUi.setSessionActionError,
     closeSessionScreen: sessionUi.closeSessionScreen,
@@ -118,7 +188,7 @@ export function useWorkoutsScreenController() {
   const sessionExerciseExtras = useSessionExerciseExtrasController({
     activeSession,
     workouts,
-    weightUnit: settings.weightUnit,
+    weightUnit: effectiveWeightUnit,
     setSessionActionError: sessionUi.setSessionActionError,
     addActiveSessionExercise,
     addWarmupSet,
@@ -188,7 +258,7 @@ export function useWorkoutsScreenController() {
     return activeWorkouts[(lastWorkoutIndex + 1) % activeWorkouts.length] ?? null;
   }, [activeWorkouts, lastCompletedWorkout]);
 
-  const orderedWorkouts = useMemo(() => {
+  const baseOrderedWorkouts = useMemo(() => {
     const nextWorkoutId = nextScheduledWorkout?.id ?? null;
     const previousWorkoutId = lastCompletedWorkout?.workoutId ?? null;
 
@@ -213,6 +283,30 @@ export function useWorkoutsScreenController() {
     ];
   }, [activeWorkouts, lastCompletedWorkout, nextScheduledWorkout]);
 
+  const gymTemplatesView = useMemo(
+    () =>
+      applyGymTemplatesToWorkouts(
+        baseOrderedWorkouts,
+        activeGym,
+        showAllGymTemplates
+      ),
+    [activeGym, baseOrderedWorkouts, showAllGymTemplates]
+  );
+
+  const openGymsManager = useCallback(() => {
+    navigation.navigate("Gyms");
+  }, [navigation]);
+
+  const handleDetectCurrentGym = useCallback(
+    () =>
+      detectCurrentGym({
+        requestPermission: true,
+        force: true,
+        attachToActiveSession: Boolean(activeSession),
+      }),
+    [activeSession, detectCurrentGym]
+  );
+
   async function beginWorkout(workoutId: string) {
     await sessionUi.beginWorkout(workoutId);
   }
@@ -220,7 +314,17 @@ export function useWorkoutsScreenController() {
   return {
     theme,
     workouts: activeWorkouts,
+    gyms,
+    activeGym,
+    gymSelectionMode,
+    gymDetectionStatus,
+    detectedCoords,
+    detectedDistanceMeters,
+    selectGym,
+    handleDetectCurrentGym,
+    openGymsManager,
     settings,
+    effectiveWeightUnit,
     mutating,
     error,
     activeSession,
@@ -237,7 +341,12 @@ export function useWorkoutsScreenController() {
     isQuickSession,
     compactHero,
     moveTrackerCardToBottom,
-    orderedWorkouts,
+    orderedWorkouts: gymTemplatesView.workouts,
+    gymTemplateIdSet: gymTemplatesView.gymTemplateIdSet,
+    hiddenGymTemplateCount: gymTemplatesView.hiddenCount,
+    isGymTemplateFiltering: gymTemplatesView.isFiltering,
+    showAllGymTemplates,
+    setShowAllGymTemplates,
     lastCompletedWorkout,
     nextScheduledWorkout,
 

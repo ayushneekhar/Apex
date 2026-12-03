@@ -104,6 +104,7 @@ export default function SessionDetailScreen() {
 
   const { workoutId, sessionId } = route.params;
   const workouts = useAppStore((state) => state.workouts);
+  const gyms = useAppStore((state) => state.gyms);
   const settings = useAppStore((state) => state.settings);
   const mutating = useAppStore((state) => state.mutating);
   const editWorkoutSession = useAppStore((state) => state.editWorkoutSession);
@@ -120,6 +121,10 @@ export default function SessionDetailScreen() {
   const [draftBodyweight, setDraftBodyweight] = useState(() =>
     getBodyweightInput(session, settings.weightUnit)
   );
+  const [draftGymId, setDraftGymId] = useState<string | null>(() => session?.gymId ?? null);
+  const [draftLocationName, setDraftLocationName] = useState<string | null>(
+    () => session?.locationName ?? null
+  );
   const [draftSets, setDraftSets] = useState<SessionSetDraft[]>(() =>
     session ? createSessionSetDrafts(session, settings.weightUnit) : []
   );
@@ -131,6 +136,8 @@ export default function SessionDetailScreen() {
     }
 
     setDraftBodyweight(getBodyweightInput(session, settings.weightUnit));
+    setDraftGymId(session.gymId);
+    setDraftLocationName(session.locationName);
     setDraftSets(createSessionSetDrafts(session, settings.weightUnit));
     setEditError(null);
   }, [session, settings.weightUnit]);
@@ -184,6 +191,10 @@ export default function SessionDetailScreen() {
       return true;
     }
 
+    if (draftGymId !== session.gymId || draftLocationName !== session.locationName) {
+      return true;
+    }
+
     const originalDrafts = new Map(
       createSessionSetDrafts(session, settings.weightUnit).map((draft) => [draft.id, draft])
     );
@@ -196,7 +207,7 @@ export default function SessionDetailScreen() {
         original.weightInput !== draft.weightInput.trim()
       );
     });
-  }, [draftBodyweight, draftSets, session, settings.weightUnit]);
+  }, [draftBodyweight, draftGymId, draftLocationName, draftSets, session, settings.weightUnit]);
 
   const updateDraftSet = (id: string, patch: Partial<SessionSetDraft>) => {
     setDraftSets((current) =>
@@ -269,6 +280,10 @@ export default function SessionDetailScreen() {
         performedAt: session.performedAt,
         durationMs: session.durationMs,
         bodyweightKg: parsedBodyweight,
+        gymId: draftGymId,
+        locationName: draftLocationName,
+        latitude: session.latitude,
+        longitude: session.longitude,
         sets: parsedSets,
       });
       // Defer navigation to let the store update settle before unmounting
@@ -435,6 +450,89 @@ export default function SessionDetailScreen() {
             style={styles.bodyweightInput}
           />
         </View>
+
+        {draftLocationName || gyms.length > 0 || (session.latitude !== null && session.longitude !== null) ? (
+          <View
+            style={[
+              styles.locationCard,
+              {
+                borderColor: theme.palette.border,
+                backgroundColor: theme.palette.panel,
+              },
+            ]}
+          >
+            <View style={styles.locationHeaderRow}>
+              <Ionicons
+                name="location-outline"
+                size={18}
+                color={draftLocationName ? theme.palette.accent : theme.palette.textMuted}
+              />
+              <View style={styles.bodyweightText}>
+                <AppText variant="label">
+                  {draftLocationName ?? 'Gym Location'}
+                </AppText>
+                <AppText variant="micro" tone="muted">
+                  {session.latitude !== null && session.longitude !== null
+                    ? `GPS ${session.latitude.toFixed(4)}, ${session.longitude.toFixed(4)}`
+                    : draftLocationName
+                      ? 'Logged gym'
+                      : 'None assigned'}
+                </AppText>
+              </View>
+            </View>
+
+            {gyms.length > 0 ? (
+              <View style={styles.locationChipRow}>
+                {gyms.map((gym) => {
+                  const selected = draftGymId === gym.id;
+                  return (
+                    <Pressable
+                      key={gym.id}
+                      onPress={() => {
+                        setDraftGymId(gym.id);
+                        setDraftLocationName(gym.name);
+                      }}
+                      style={({ pressed }) => [
+                        styles.locationChip,
+                        {
+                          borderColor: selected ? theme.palette.accent : theme.palette.border,
+                          backgroundColor: selected
+                            ? `${theme.palette.accent}22`
+                            : theme.palette.panelSoft,
+                          opacity: pressed ? opacity.pressedSoft : 1,
+                        },
+                      ]}
+                    >
+                      <AppText variant="micro" tone={selected ? 'accent' : 'muted'}>
+                        {gym.name}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+                {draftGymId !== null || draftLocationName !== null ? (
+                  <Pressable
+                    onPress={() => {
+                      setDraftGymId(null);
+                      setDraftLocationName(null);
+                    }}
+                    style={({ pressed }) => [
+                      styles.locationChip,
+                      {
+                        borderColor: theme.palette.border,
+                        backgroundColor: theme.palette.panelSoft,
+                        opacity: pressed ? opacity.pressedSoft : 1,
+                      },
+                    ]}
+                  >
+                    <AppText variant="micro" tone="muted">
+                      Clear
+                    </AppText>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         {groupedSessionSets.map((group) => {
           const groupNoteEntry =

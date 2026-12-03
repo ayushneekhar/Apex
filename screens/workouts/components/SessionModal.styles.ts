@@ -67,4 +67,34 @@ export const styles = StyleSheet.create({
     minHeight: 88,
     textAlignVertical: "top",
   },
+  stepRow: {
+    flexDirection: "row",
+    gap: spacing.xs,
+  },
+  stepButton: {
+    flex: 1,
+    borderWidth: border.thin,
+    borderRadius: radii.lg,
+    paddingVertical: spacing.sm,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  plateCard: {
+    borderWidth: border.thin,
+    borderRadius: radii.lg,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  plateCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.sm,
+  },
+  plateSnapPill: {
+    borderWidth: border.thin,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+  },
 });

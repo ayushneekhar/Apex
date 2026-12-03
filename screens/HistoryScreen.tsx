@@ -58,6 +58,7 @@ type SessionRowData = {
   volumeKg: number;
   durationLabel: string | null;
   volumeLabel: string;
+  locationLabel: string | null;
   provenance: AuthorProvenance;
 };
 
@@ -188,9 +189,14 @@ function buildSessionRow(
   workoutId: string,
   workoutName: string,
   session: WorkoutSession,
-  weightUnit: WeightUnit
+  weightUnit: WeightUnit,
+  gymNamesById: Map<string, string>
 ): SessionRowData {
   const volumeKg = getWorkoutSessionVolumeKg(session);
+  const locationLabel =
+    (session.gymId ? gymNamesById.get(session.gymId) : null) ??
+    session.locationName ??
+    null;
 
   return {
     workoutId,
@@ -204,6 +210,7 @@ function buildSessionRow(
     volumeKg,
     durationLabel: session.durationMs === null ? null : formatDuration(session.durationMs),
     volumeLabel: formatWeightFromKg(volumeKg, weightUnit),
+    locationLabel,
     provenance: getSessionEffectiveProvenance(session),
   };
 }
@@ -296,6 +303,14 @@ const SessionRow = memo(function SessionRow({
               </AppText>
             </View>
           ) : null}
+          {row.locationLabel ? (
+            <View style={styles.sessionMetaItem}>
+              <Ionicons name="location-outline" size={12} color={theme.palette.textMuted} />
+              <AppText variant="micro" tone="muted" numberOfLines={1}>
+                {row.locationLabel}
+              </AppText>
+            </View>
+          ) : null}
         </View>
       </View>
 
@@ -312,7 +327,12 @@ export default function HistoryScreen() {
   const { layout, opacity, spacing } = designTokens;
 
   const workouts = useAppStore((state) => state.workouts);
+  const gyms = useAppStore((state) => state.gyms);
   const weightUnit = useAppStore((state) => state.settings.weightUnit);
+  const gymNamesById = useMemo(
+    () => new Map(gyms.map((gym) => [gym.id, gym.name])),
+    [gyms]
+  );
   const [calendarMonthStartTimestamp, setCalendarMonthStartTimestamp] = useState(() =>
     getMonthStartTimestamp(Date.now())
   );
@@ -325,12 +345,14 @@ export default function HistoryScreen() {
 
     workouts.forEach((workout) => {
       workout.sessions.forEach((session) => {
-        collected.push(buildSessionRow(workout.id, workout.name, session, weightUnit));
+        collected.push(
+          buildSessionRow(workout.id, workout.name, session, weightUnit, gymNamesById)
+        );
       });
     });
 
     return collected.sort((a, b) => b.performedAt - a.performedAt);
-  }, [weightUnit, workouts]);
+  }, [gymNamesById, weightUnit, workouts]);
 
   const agentSessionCount = useMemo(
     () => allRows.filter((row) => isAgentTouched(row.provenance)).length,

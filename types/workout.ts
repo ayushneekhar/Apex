@@ -51,6 +51,10 @@ export type WorkoutSession = AuthorProvenance & {
   performedAt: number;
   durationMs: number | null;
   bodyweightKg: number | null;
+  gymId: string | null;
+  locationName: string | null;
+  latitude: number | null;
+  longitude: number | null;
   sets: WorkoutSessionSet[];
   exerciseNotes: WorkoutSessionExerciseNote[];
 };
@@ -109,6 +113,10 @@ export type NewWorkoutSessionInput = {
   performedAt?: number;
   durationMs?: number | null;
   bodyweightKg?: number | null;
+  gymId?: string | null;
+  locationName?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   sets: NewWorkoutSessionSetInput[];
   exerciseNotes?: NewWorkoutSessionExerciseNoteInput[];
 };
@@ -119,6 +127,10 @@ export type UpdateWorkoutSessionInput = {
   performedAt: number;
   durationMs?: number | null;
   bodyweightKg?: number | null;
+  gymId?: string | null;
+  locationName?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   sets: NewWorkoutSessionSetInput[];
 };
 
@@ -195,11 +207,92 @@ export type ActiveRestTimer = {
   notificationId: string;
 };
 
+export type GymTemplateMode = 'prioritize' | 'filter';
+
+export type GymCoordinates = {
+  latitude: number;
+  longitude: number;
+};
+
+export type GymEquipmentSettings = {
+  /** Barbell weight in kg (null uses standard 20 kg / 45 lb). */
+  barbellWeightKg: number | null;
+  /** Available plates per side in kg, sorted descending (null uses standard defaults). */
+  availablePlatesKg: number[] | null;
+  /** Optional explicit plate/barbell increment override in kg. */
+  plateIncrementKg: number | null;
+  /** Dumbbell weight step in kg. */
+  dumbbellIncrementKg: number | null;
+  /** Maximum available dumbbell weight in kg. */
+  dumbbellMaxKg: number | null;
+  /** Cable / machine weight stack step in kg. */
+  cableStackIncrementKg: number | null;
+  /** Maximum available cable / machine stack weight in kg. */
+  cableStackMaxKg: number | null;
+};
+
+export type GymSettings = {
+  /** Optional per-gym weight unit override; null inherits global app weightUnit. */
+  weightUnitOverride: WeightUnit | null;
+  equipment: GymEquipmentSettings;
+  /** Workout template IDs linked to this gym, in priority order. */
+  defaultTemplateIds: string[];
+  /** Whether linked templates are pinned to top or filtered to by default. */
+  templateMode: GymTemplateMode;
+};
+
+export type Gym = {
+  id: string;
+  name: string;
+  latitude: number | null;
+  longitude: number | null;
+  radiusMeters: number;
+  isDefault: boolean;
+  settings: GymSettings;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type NewGymInput = {
+  name: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  radiusMeters?: number;
+  isDefault?: boolean;
+  settings?: Partial<GymSettings>;
+};
+
+export type UpdateGymInput = {
+  id: string;
+  name: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  radiusMeters?: number;
+  isDefault?: boolean;
+  settings?: Partial<GymSettings>;
+};
+
+export type GymSelectionMode = 'auto' | 'manual' | 'cleared';
+
+export type GymDetectionStatus =
+  | 'idle'
+  | 'detecting'
+  | 'matched_gps'
+  | 'matched_default'
+  | 'no_match'
+  | 'permission_denied'
+  | 'services_disabled'
+  | 'unavailable';
+
 export type ActiveWorkoutSession = {
   workoutId: string;
   workoutName: string;
   startedAt: number;
   bodyweightKg: number | null;
+  gymId: string | null;
+  locationName: string | null;
+  latitude: number | null;
+  longitude: number | null;
   totalPausedMs: number;
   pauseStartedAt: number | null;
   isPaused: boolean;

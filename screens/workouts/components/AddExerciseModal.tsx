@@ -114,7 +114,7 @@ export function AddExerciseModal({
                   label="Weight"
                   keyboardType={WEIGHT_KEYBOARD_TYPE}
                   placeholder="Last"
-                  suffix={controller.settings.weightUnit}
+                  suffix={controller.effectiveWeightUnit}
                   value={controller.addExerciseWeightInput}
                   onChangeText={(value) => {
                     controller.setAddExerciseWeightInput(value);

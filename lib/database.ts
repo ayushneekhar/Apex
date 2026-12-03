@@ -15,6 +15,13 @@ import {
   undoAgentBatchInDb,
   undoAgentChangeInDb,
 } from '@/lib/agent-ops';
+import {
+  normalizeCoordinate,
+  normalizeGymRadiusMeters,
+  normalizeGymSettings,
+  parseGymSettingsJson,
+  runGymLocationMigrations,
+} from '@/lib/gyms';
 import { createId } from '@/lib/id';
 import { normalizeAuthorSource } from '@/lib/provenance';
 import { DEFAULT_WEIGHT_UNIT, isWeightUnit, type WeightUnit } from '@/lib/weight';
@@ -24,8 +31,11 @@ import type {
   AgentOp,
   AgentOpAck,
   AppSettings,
+  Gym,
+  NewGymInput,
   NewWorkoutInput,
   NewWorkoutSessionInput,
+  UpdateGymInput,
   UpdateWorkoutInput,
   UpdateWorkoutSessionInput,
   Workout,
@@ -78,9 +88,25 @@ type WorkoutSessionRow = {
   performed_at: number;
   duration_ms: number | null;
   bodyweight_kg: number | null;
+  gym_id: string | null;
+  location_name: string | null;
+  latitude: number | null;
+  longitude: number | null;
   source: string | null;
   agent_name: string | null;
   agent_modified_at: number | null;
+};
+
+type GymRow = {
+  id: string;
+  name: string;
+  latitude: number | null;
+  longitude: number | null;
+  radius_meters: number;
+  is_default: number;
+  settings_json: string;
+  created_at: number;
+  updated_at: number;
 };
 
 type WorkoutSessionSetRow = {
@@ -323,6 +349,7 @@ export async function initializeDatabase(): Promise<void> {
     await db.execAsync('ALTER TABLE workouts ADD COLUMN archived_at INTEGER;');
   }
 
+  await runGymLocationMigrations(db);
   await runAgentProvenanceMigrations(db);
   await normalizeWorkoutTemplateOrders(db);
 }
@@ -401,6 +428,13 @@ function normalizeActiveWorkoutSession(value: unknown): ActiveWorkoutSession | n
     workoutName: session.workoutName,
     startedAt: session.startedAt,
     bodyweightKg: normalizedBodyweight,
+    gymId: typeof session.gymId === 'string' && session.gymId.trim().length > 0 ? session.gymId : null,
+    locationName:
+      typeof session.locationName === 'string' && session.locationName.trim().length > 0
+        ? session.locationName.trim()
+        : null,
+    latitude: normalizeCoordinate(session.latitude, -90, 90),
+    longitude: normalizeCoordinate(session.longitude, -180, 180),
     totalPausedMs: session.totalPausedMs,
     pauseStartedAt: session.pauseStartedAt,
     isPaused: session.isPaused,
@@ -610,6 +644,10 @@ export async function listWorkouts(): Promise<Workout[]> {
           performed_at,
           duration_ms,
           bodyweight_kg,
+          gym_id,
+          location_name,
+          latitude,
+          longitude,
           source,
           agent_name,
           agent_modified_at
@@ -740,6 +778,10 @@ export async function listWorkouts(): Promise<Workout[]> {
           ? Math.floor(row.duration_ms)
           : null,
       bodyweightKg: row.bodyweight_kg,
+      gymId: row.gym_id ?? null,
+      locationName: row.location_name ?? null,
+      latitude: normalizeCoordinate(row.latitude, -90, 90),
+      longitude: normalizeCoordinate(row.longitude, -180, 180),
       source: normalizeAuthorSource(row.source),
       agentName: row.agent_name ?? null,
       agentModifiedAt: row.agent_modified_at ?? null,
@@ -855,14 +897,28 @@ export async function createWorkoutSession(input: NewWorkoutSessionInput): Promi
   await db.withTransactionAsync(async () => {
     await db.runAsync(
       `
-      INSERT INTO workout_sessions (id, workout_id, performed_at, duration_ms, bodyweight_kg)
-      VALUES (?, ?, ?, ?, ?);
+      INSERT INTO workout_sessions (
+        id,
+        workout_id,
+        performed_at,
+        duration_ms,
+        bodyweight_kg,
+        gym_id,
+        location_name,
+        latitude,
+        longitude
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
       `,
       sessionId,
       input.workoutId,
       input.performedAt ?? Date.now(),
       input.durationMs ?? null,
-      input.bodyweightKg ?? null
+      input.bodyweightKg ?? null,
+      input.gymId ?? null,
+      input.locationName?.trim() || null,
+      normalizeCoordinate(input.latitude, -90, 90),
+      normalizeCoordinate(input.longitude, -180, 180)
     );
 
     for (const set of input.sets) {
@@ -1030,16 +1086,44 @@ export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Pr
   const db = await getDatabase();
 
   await db.withTransactionAsync(async () => {
+    const existing = await db.getFirstAsync<{
+      gym_id: string | null;
+      location_name: string | null;
+      latitude: number | null;
+      longitude: number | null;
+    }>(
+      'SELECT gym_id, location_name, latitude, longitude FROM workout_sessions WHERE id = ?;',
+      input.sessionId
+    );
+    const nextGymId = input.gymId !== undefined ? input.gymId : (existing?.gym_id ?? null);
+    const nextLocationName =
+      input.locationName !== undefined
+        ? (input.locationName?.trim() || null)
+        : (existing?.location_name ?? null);
+    const nextLatitude =
+      input.latitude !== undefined
+        ? normalizeCoordinate(input.latitude, -90, 90)
+        : (existing?.latitude ?? null);
+    const nextLongitude =
+      input.longitude !== undefined
+        ? normalizeCoordinate(input.longitude, -180, 180)
+        : (existing?.longitude ?? null);
+
     await db.runAsync(
       `
         UPDATE workout_sessions
-        SET workout_id = ?, performed_at = ?, duration_ms = ?, bodyweight_kg = ?
+        SET workout_id = ?, performed_at = ?, duration_ms = ?, bodyweight_kg = ?,
+            gym_id = ?, location_name = ?, latitude = ?, longitude = ?
         WHERE id = ?;
       `,
       input.workoutId,
       input.performedAt,
       input.durationMs ?? null,
       input.bodyweightKg ?? null,
+      nextGymId,
+      nextLocationName,
+      nextLatitude,
+      nextLongitude,
       input.sessionId
     );
 
@@ -1273,4 +1357,207 @@ export async function undoAgentChange(changeLogId: string): Promise<boolean> {
 export async function undoAgentBatch(batchId: string): Promise<number> {
   const db = await getDatabase();
   return undoAgentBatchInDb(db, batchId);
+}
+
+function mapGymRow(row: GymRow): Gym {
+  return {
+    id: row.id,
+    name: row.name,
+    latitude: normalizeCoordinate(row.latitude, -90, 90),
+    longitude: normalizeCoordinate(row.longitude, -180, 180),
+    radiusMeters: normalizeGymRadiusMeters(row.radius_meters),
+    isDefault: row.is_default === 1,
+    settings: parseGymSettingsJson(row.settings_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function listGyms(): Promise<Gym[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<GymRow>(
+    `
+      SELECT
+        id,
+        name,
+        latitude,
+        longitude,
+        radius_meters,
+        is_default,
+        settings_json,
+        created_at,
+        updated_at
+      FROM gyms
+      ORDER BY is_default DESC, name COLLATE NOCASE ASC;
+    `
+  );
+
+  return rows.map(mapGymRow);
+}
+
+export async function createGym(input: NewGymInput): Promise<Gym> {
+  const db = await getDatabase();
+  const trimmedName = input.name.trim();
+  if (!trimmedName) {
+    throw new Error('Gym name is required.');
+  }
+
+  const id = createId('gym');
+  const now = Date.now();
+  const latitude = normalizeCoordinate(input.latitude, -90, 90);
+  const longitude = normalizeCoordinate(input.longitude, -180, 180);
+  const hasCoords = latitude !== null && longitude !== null;
+  const radiusMeters = normalizeGymRadiusMeters(input.radiusMeters);
+  const isDefault = input.isDefault === true;
+  const settings = normalizeGymSettings(input.settings);
+
+  await db.withTransactionAsync(async () => {
+    if (isDefault) {
+      await db.runAsync('UPDATE gyms SET is_default = 0 WHERE is_default = 1;');
+    }
+
+    await db.runAsync(
+      `
+        INSERT INTO gyms (
+          id,
+          name,
+          latitude,
+          longitude,
+          radius_meters,
+          is_default,
+          settings_json,
+          created_at,
+          updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+      `,
+      id,
+      trimmedName,
+      hasCoords ? latitude : null,
+      hasCoords ? longitude : null,
+      radiusMeters,
+      isDefault ? 1 : 0,
+      JSON.stringify(settings),
+      now,
+      now
+    );
+  });
+
+  return {
+    id,
+    name: trimmedName,
+    latitude: hasCoords ? latitude : null,
+    longitude: hasCoords ? longitude : null,
+    radiusMeters,
+    isDefault,
+    settings,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function updateGym(input: UpdateGymInput): Promise<Gym> {
+  const db = await getDatabase();
+  const trimmedName = input.name.trim();
+  if (!trimmedName) {
+    throw new Error('Gym name is required.');
+  }
+
+  const existing = await db.getFirstAsync<GymRow>('SELECT * FROM gyms WHERE id = ?;', input.id);
+  if (!existing) {
+    throw new Error('Gym not found.');
+  }
+
+  const now = Date.now();
+  const latitude = normalizeCoordinate(
+    input.latitude !== undefined ? input.latitude : existing.latitude,
+    -90,
+    90
+  );
+  const longitude = normalizeCoordinate(
+    input.longitude !== undefined ? input.longitude : existing.longitude,
+    -180,
+    180
+  );
+  const hasCoords = latitude !== null && longitude !== null;
+  const radiusMeters = normalizeGymRadiusMeters(
+    input.radiusMeters !== undefined ? input.radiusMeters : existing.radius_meters
+  );
+  const isDefault =
+    input.isDefault !== undefined ? input.isDefault : existing.is_default === 1;
+  const settings = normalizeGymSettings(
+    input.settings !== undefined ? input.settings : parseGymSettingsJson(existing.settings_json)
+  );
+
+  await db.withTransactionAsync(async () => {
+    if (isDefault) {
+      await db.runAsync(
+        'UPDATE gyms SET is_default = 0 WHERE is_default = 1 AND id != ?;',
+        input.id
+      );
+    }
+
+    await db.runAsync(
+      `
+        UPDATE gyms
+        SET name = ?,
+            latitude = ?,
+            longitude = ?,
+            radius_meters = ?,
+            is_default = ?,
+            settings_json = ?,
+            updated_at = ?
+        WHERE id = ?;
+      `,
+      trimmedName,
+      hasCoords ? latitude : null,
+      hasCoords ? longitude : null,
+      radiusMeters,
+      isDefault ? 1 : 0,
+      JSON.stringify(settings),
+      now,
+      input.id
+    );
+  });
+
+  return {
+    id: input.id,
+    name: trimmedName,
+    latitude: hasCoords ? latitude : null,
+    longitude: hasCoords ? longitude : null,
+    radiusMeters,
+    isDefault,
+    settings,
+    createdAt: existing.created_at,
+    updatedAt: now,
+  };
+}
+
+export async function setDefaultGym(gymId: string | null): Promise<void> {
+  const db = await getDatabase();
+  const now = Date.now();
+
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('UPDATE gyms SET is_default = 0 WHERE is_default = 1;');
+    if (gymId) {
+      await db.runAsync(
+        'UPDATE gyms SET is_default = 1, updated_at = ? WHERE id = ?;',
+        now,
+        gymId
+      );
+    }
+  });
+}
+
+export async function deleteGym(gymId: string): Promise<void> {
+  const db = await getDatabase();
+
+  await db.withTransactionAsync(async () => {
+    // Keep historical location_name on logged sessions, just unlink the deleted gym_id.
+    await db.runAsync(
+      'UPDATE workout_sessions SET gym_id = NULL WHERE gym_id = ?;',
+      gymId
+    );
+    await db.runAsync('DELETE FROM gyms WHERE id = ?;', gymId);
+  });
 }

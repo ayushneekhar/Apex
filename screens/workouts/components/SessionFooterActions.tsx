@@ -25,7 +25,7 @@ export function SessionFooterActions({
               controller.setBodyweightInput(value);
               controller.clearBodyweightError();
             }}
-            suffix={controller.settings.weightUnit}
+            suffix={controller.effectiveWeightUnit}
           />
         </View>
         <View style={styles.bodyweightButtonCell}>

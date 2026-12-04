@@ -14,7 +14,6 @@ import {
   type WeightUnit,
 } from "@/lib/weight";
 import type {
-  ActiveRestTimer,
   ActiveWorkoutSession,
   ActiveWorkoutSet,
   NewWorkoutExerciseInput,
@@ -27,12 +26,18 @@ type SessionSetActionsDeps = {
   activeSession: ActiveWorkoutSession | null;
   workouts: Workout[];
   weightUnit: WeightUnit;
-  now: number;
   setSessionActionError: (value: string | null) => void;
   closeSessionScreen: () => void;
   onSessionFinished: (result: { workoutId: string; sessionId: string }) => void;
   decrementOrCompleteSessionSet: (
     setId: string
+  ) => Promise<{
+    shouldStartRest: boolean;
+    restSet: ActiveWorkoutSet | null;
+  }>;
+  completeOrSetSessionSetReps: (
+    setId: string,
+    reps: number
   ) => Promise<{
     shouldStartRest: boolean;
     restSet: ActiveWorkoutSet | null;
@@ -67,46 +72,6 @@ type CustomSetSaveResult =
       reps: number;
       weightKg: number;
     };
-
-function getRestRemainingMs(
-  activeRestTimer: ActiveRestTimer | null,
-  now: number
-) {
-  if (!activeRestTimer) {
-    return 0;
-  }
-
-  return Math.max(0, activeRestTimer.endsAt - now);
-}
-
-function getRestProgress(
-  activeRestTimer: ActiveRestTimer | null,
-  restRemainingMs: number
-) {
-  if (!activeRestTimer || activeRestTimer.durationMs <= 0) {
-    return 0;
-  }
-
-  return Math.min(
-    1,
-    Math.max(
-      0,
-      (activeRestTimer.durationMs - restRemainingMs) /
-        activeRestTimer.durationMs
-    )
-  );
-}
-
-function getRestOvertimeMs(
-  activeRestTimer: ActiveRestTimer | null,
-  now: number
-) {
-  if (!activeRestTimer) {
-    return 0;
-  }
-
-  return Math.max(0, now - activeRestTimer.endsAt);
-}
 
 function resolveCustomSetValues({
   setEntry,
@@ -150,11 +115,11 @@ export function useWorkoutSessionSetActionsController({
   activeSession,
   workouts,
   weightUnit,
-  now,
   setSessionActionError,
   closeSessionScreen,
   onSessionFinished,
   decrementOrCompleteSessionSet,
+  completeOrSetSessionSetReps,
   setSessionSetCustomValues,
   updateActiveSessionExerciseTargets,
   editWorkout,
@@ -227,20 +192,6 @@ export function useWorkoutSessionSetActionsController({
     );
   }, [exerciseEditorNameInput]);
   const activeRestTimer = activeSession?.restTimer ?? null;
-
-  const restRemainingMs = useMemo(
-    () => getRestRemainingMs(activeRestTimer, now),
-    [activeRestTimer, now]
-  );
-  const restProgress = useMemo(
-    () => getRestProgress(activeRestTimer, restRemainingMs),
-    [activeRestTimer, restRemainingMs]
-  );
-  const restOvertimeMs = useMemo(
-    () => getRestOvertimeMs(activeRestTimer, now),
-    [activeRestTimer, now]
-  );
-  const restIsComplete = activeRestTimer !== null && restRemainingMs === 0;
 
   useEffect(() => {
     if (!activeSession) {
@@ -403,6 +354,7 @@ export function useWorkoutSessionSetActionsController({
               exercise.name.trim().toLowerCase() === selectedExerciseName;
 
             return {
+              id: exercise.id,
               name: isSelectedExercise ? normalizedExerciseName : exercise.name,
               sets: isSelectedExercise ? parsedSets : exercise.sets,
               reps: isSelectedExercise ? parsedReps : exercise.reps,
@@ -473,22 +425,10 @@ export function useWorkoutSessionSetActionsController({
     }
 
     try {
-      // Completing a pending set goes through the tap path first so it
-      // advances the current exercise and starts rest exactly like a tap.
-      if (setEntry.actualReps === 0 && reps > 0) {
-        const result = await decrementOrCompleteSessionSet(setEntry.id);
-
-        if (result.shouldStartRest && result.restSet) {
-          triggerSuccessHaptic();
-        }
-
-        if (reps === setEntry.targetReps) {
-          setSessionActionError(null);
-          return;
-        }
+      const result = await completeOrSetSessionSetReps(setEntry.id, reps);
+      if (result.shouldStartRest && result.restSet) {
+        triggerSuccessHaptic();
       }
-
-      await setSessionSetCustomValues(setEntry.id, reps, setEntry.actualWeightKg);
       setSessionActionError(null);
     } catch {
       setSessionActionError("Could not update this set right now.");
@@ -547,10 +487,6 @@ export function useWorkoutSessionSetActionsController({
 
   return {
     activeRestTimer,
-    restRemainingMs,
-    restProgress,
-    restOvertimeMs,
-    restIsComplete,
 
     handleSetPress,
     handleSetWeightPress,

@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -22,7 +23,7 @@ import {
   getRangeStart,
 } from './analytics/analytics-data';
 import { BodyweightCard } from './analytics/components/BodyweightCard';
-import { ExerciseList } from './analytics/components/ExerciseList';
+import { ExerciseList, type ExerciseListItem } from './analytics/components/ExerciseList';
 import { ExerciseProgressCard } from './analytics/components/ExerciseProgressCard';
 import { SegmentedControl } from './analytics/components/SegmentedControl';
 import { styles } from './AnalyticsScreen.styles';
@@ -72,7 +73,15 @@ export default function AnalyticsScreen() {
     () => buildBodyweightSeries(workouts, sourceFilter),
     [sourceFilter, workouts]
   );
-  const [rangeNow] = useState(() => Date.now());
+  const [rangeNow, setRangeNow] = useState(() => Date.now());
+  useFocusEffect(
+    useCallback(() => {
+      setRangeNow((previous) => {
+        const now = Date.now();
+        return now - previous > 60_000 ? now : previous;
+      });
+    }, [])
+  );
   const rangeStart = useMemo(() => getRangeStart(range, rangeNow), [range, rangeNow]);
 
   const selectedIndex = Math.max(
@@ -81,42 +90,75 @@ export default function AnalyticsScreen() {
   );
   const selectedHistory = histories[selectedIndex] as ExerciseHistory | undefined;
 
-  // Bodyweight lifts can't show a 1RM, so fall back to their first metric
-  // without forgetting the preference for the next weighted exercise.
-  const getMetric = (history: ExerciseHistory): MetricId =>
-    history.metrics.includes(preferredMetric) ? preferredMetric : history.metrics[0];
+  // Precompute MetricSeries once per (histories, preferredMetric, rangeStart, unit)
+  // so tapping an exercise row never recalculates all rows or rebuilds Sparklines.
+  const exerciseListItems = useMemo<ExerciseListItem[]>(
+    () =>
+      histories.map((history) => {
+        // Bodyweight lifts can't show a 1RM, so fall back to their first metric
+        // without forgetting the preference for the next weighted exercise.
+        const metric: MetricId = history.metrics.includes(preferredMetric)
+          ? preferredMetric
+          : history.metrics[0];
+        const series = getMetricSeries(history, metric, rangeStart, unit);
+        const count = series.values.length;
+        return {
+          history,
+          metric,
+          series,
+          hasPr: series.prFlags.some(Boolean),
+          delta: count >= 2 ? series.values[count - 1] - series.values[0] : null,
+        };
+      }),
+    [histories, preferredMetric, rangeStart, unit]
+  );
+
+  const selectedListItem = exerciseListItems[selectedIndex];
 
   const summary = useMemo(() => {
     const sessionIds = new Set<string>();
     let volumeKg = 0;
     let prCount = 0;
 
-    histories.forEach((history) => {
+    exerciseListItems.forEach(({ history, metric, series }) => {
       history.points.forEach((point) => {
         if (point.performedAt >= rangeStart) {
           sessionIds.add(point.sessionKey);
           volumeKg += point.values.volume;
         }
       });
-      prCount += getMetricSeries(history, history.metrics[0], rangeStart, unit).prFlags.filter(Boolean).length;
+      const prSeries =
+        metric === history.metrics[0]
+          ? series
+          : getMetricSeries(history, history.metrics[0], rangeStart, unit);
+      prCount += prSeries.prFlags.filter(Boolean).length;
     });
 
     return { sessions: sessionIds.size, volumeKg, prCount };
-  }, [histories, rangeStart, unit]);
+  }, [exerciseListItems, rangeStart, unit]);
 
-  const selectExercise = (name: string) => {
-    setSelectedName(name);
-    scrollRef.current?.scrollTo({ y: Math.max(0, progressCardY.current - layout.screenTopInset), animated: true });
-  };
+  const selectExercise = useCallback(
+    (name: string) => {
+      setSelectedName(name);
+      scrollRef.current?.scrollTo({
+        y: Math.max(0, progressCardY.current - layout.screenTopInset),
+        animated: true,
+      });
+    },
+    [layout.screenTopInset]
+  );
 
-  const stepExercise = (direction: -1 | 1) => {
-    if (histories.length === 0) {
-      return;
-    }
+  const stepExercise = useCallback(
+    (direction: -1 | 1) => {
+      if (histories.length === 0) {
+        return;
+      }
 
-    const next = (selectedIndex + direction + histories.length) % histories.length;
-    setSelectedName(histories[next].name);
-  };
+      const next = (selectedIndex + direction + histories.length) % histories.length;
+      setSelectedName(histories[next].name);
+    },
+    [histories, selectedIndex]
+  );
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.palette.background }]}>
@@ -160,7 +202,7 @@ export default function AnalyticsScreen() {
           <SummaryCell label="PRs" value={summary.prCount > 0 ? `★ ${summary.prCount}` : '0'} accent={summary.prCount > 0} />
         </View>
 
-        {selectedHistory ? (
+        {selectedHistory && selectedListItem ? (
           <>
             <View
               onLayout={(event) => {
@@ -170,7 +212,7 @@ export default function AnalyticsScreen() {
                 theme={theme}
                 history={selectedHistory}
                 position={{ index: selectedIndex, count: histories.length }}
-                metric={getMetric(selectedHistory)}
+                metric={selectedListItem.metric}
                 onMetricChange={setPreferredMetric}
                 onStep={stepExercise}
                 rangeStart={rangeStart}
@@ -181,11 +223,9 @@ export default function AnalyticsScreen() {
 
             <ExerciseList
               theme={theme}
-              histories={histories}
+              items={exerciseListItems}
               selectedName={selectedHistory.name}
-              getMetric={getMetric}
               onSelect={selectExercise}
-              rangeStart={rangeStart}
               unit={unit}
             />
           </>

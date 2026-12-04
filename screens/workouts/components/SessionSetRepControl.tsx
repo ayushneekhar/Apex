@@ -1,6 +1,11 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import {
+  Gesture,
+  GestureDetector,
+  type GestureUpdateEvent,
+  type PanGestureHandlerEventPayload,
+} from 'react-native-gesture-handler';
 
 import type { AppTheme } from '@/constants/app-themes';
 import { designTokens } from '@/constants/design-system';
@@ -44,22 +49,38 @@ export function SessionSetRepControl({
   const baseReps = setEntry.actualReps > 0 ? setEntry.actualReps : setEntry.targetReps;
   const maxReps = Math.max(baseReps, setEntry.targetReps) + MAX_REPS_ABOVE_TARGET;
 
-  const scrubGesture = Gesture.Pan()
-    .runOnJS(true)
-    .activateAfterLongPress(HOLD_TO_SCRUB_MS)
-    .shouldCancelWhenOutside(false)
-    .onStart(() => {
-      scrubRef.current = { active: true, stepped: false, baseReps, reps: baseReps };
-      controller.handleSetRepScrubStart();
-    })
-    .onUpdate((event) => {
+  const latestRef = useRef({
+    controller,
+    setEntry,
+    baseReps,
+    maxReps,
+  });
+
+  useEffect(() => {
+    latestRef.current = { controller, setEntry, baseReps, maxReps };
+  }, [baseReps, controller, maxReps, setEntry]);
+
+  const handleScrubStart = useCallback(() => {
+    const current = latestRef.current;
+    scrubRef.current = {
+      active: true,
+      stepped: false,
+      baseReps: current.baseReps,
+      reps: current.baseReps,
+    };
+    current.controller.handleSetRepScrubStart();
+  }, []);
+
+  const handleScrubUpdate = useCallback(
+    (event: GestureUpdateEvent<PanGestureHandlerEventPayload>) => {
+      const current = latestRef.current;
       const scrub = scrubRef.current;
       const steps = Math.round(-event.translationY / PX_PER_REP);
       if (!scrub.stepped && steps === 0) {
         return;
       }
 
-      const nextReps = Math.min(maxReps, Math.max(0, scrub.baseReps + steps));
+      const nextReps = Math.min(current.maxReps, Math.max(0, scrub.baseReps + steps));
 
       if (scrub.stepped && nextReps === scrub.reps) {
         return;
@@ -69,61 +90,99 @@ export function SessionSetRepControl({
       scrub.reps = nextReps;
       setPreviewReps(nextReps);
 
-      if (nextReps === setEntry.targetReps) {
+      if (nextReps === current.setEntry.targetReps) {
         triggerMediumImpactHaptic();
       } else {
         triggerSelectionHaptic();
       }
-    })
-    .onFinalize((_event, success) => {
-      const scrub = scrubRef.current;
+    },
+    []
+  );
 
-      if (!scrub.active) {
-        return;
-      }
+  const handleScrubFinalize = useCallback((_event: unknown, success: boolean) => {
+    const current = latestRef.current;
+    const scrub = scrubRef.current;
 
-      scrubRef.current = { ...scrub, active: false };
-      setPreviewReps(null);
+    if (!scrub.active) {
+      return;
+    }
 
-      if (!success) {
-        controller.handleSetRepScrubCancel();
-        return;
-      }
+    scrubRef.current = { ...scrub, active: false };
+    setPreviewReps(null);
 
-      if (!scrub.stepped) {
-        controller.handleSetRepScrubCancel();
-        controller.handleSetLongPress(setEntry);
-        return;
-      }
+    if (!success) {
+      current.controller.handleSetRepScrubCancel();
+      return;
+    }
 
-      const commitSeq = ++commitSeqRef.current;
-      setCommittingReps(scrub.reps);
-      void controller.handleSetRepScrubCommit(setEntry, scrub.reps).finally(() => {
+    if (!scrub.stepped) {
+      current.controller.handleSetRepScrubCancel();
+      current.controller.handleSetLongPress(current.setEntry);
+      return;
+    }
+
+    const commitSeq = ++commitSeqRef.current;
+    setCommittingReps(scrub.reps);
+    void current.controller
+      .handleSetRepScrubCommit(current.setEntry, scrub.reps)
+      .finally(() => {
         if (commitSeqRef.current === commitSeq) {
           setCommittingReps(null);
         }
       });
-    });
+  }, []);
 
-  const tapGesture = Gesture.Tap()
-    .runOnJS(true)
-    .maxDistance(12)
-    .onBegin(() => {
-      setPressed(true);
-    })
-    .onEnd((_event, success) => {
-      if (success) {
-        void controller.handleSetPress(setEntry);
-      }
-    })
-    .onFinalize(() => {
-      setPressed(false);
-    });
+  const handleTapBegin = useCallback(() => {
+    setPressed(true);
+  }, []);
+
+  const handleTapEnd = useCallback((_event: unknown, success: boolean) => {
+    if (success) {
+      const current = latestRef.current;
+      void current.controller.handleSetPress(current.setEntry);
+    }
+  }, []);
+
+  const handleTapFinalize = useCallback(() => {
+    setPressed(false);
+  }, []);
+
+  // Stable memoized gesture so GestureDetector never tears down/re-attaches native handlers on re-render.
+  const gesture = useMemo(() => {
+    const scrubGesture = Gesture.Pan()
+      .runOnJS(true)
+      .activateAfterLongPress(HOLD_TO_SCRUB_MS)
+      .shouldCancelWhenOutside(false)
+      // RNGH registers gesture listeners without invoking them during render.
+      // eslint-disable-next-line react-hooks/refs
+      .onStart(handleScrubStart)
+      // eslint-disable-next-line react-hooks/refs
+      .onUpdate(handleScrubUpdate)
+      // eslint-disable-next-line react-hooks/refs
+      .onFinalize(handleScrubFinalize);
+
+    const tapGesture = Gesture.Tap()
+      .runOnJS(true)
+      .maxDistance(12)
+      .onBegin(handleTapBegin)
+      // eslint-disable-next-line react-hooks/refs
+      .onEnd(handleTapEnd)
+      .onFinalize(handleTapFinalize);
+
+    return Gesture.Exclusive(scrubGesture, tapGesture);
+  }, [
+    handleScrubFinalize,
+    handleScrubStart,
+    handleScrubUpdate,
+    handleTapBegin,
+    handleTapEnd,
+    handleTapFinalize,
+  ]);
 
   const isScrubbing = previewReps !== null;
 
   return (
-    <GestureDetector gesture={Gesture.Exclusive(scrubGesture, tapGesture)}>
+    <GestureDetector gesture={gesture}>
       <View
         accessible
         accessibilityRole="adjustable"
@@ -172,6 +231,7 @@ export function SessionSetRepControl({
           actualReps={previewReps ?? committingReps ?? setEntry.actualReps}
           targetReps={setEntry.targetReps}
           previousReps={setEntry.isWarmup ? undefined : setEntry.previousReps}
+          fastTransition={isScrubbing}
         />
       </View>
     </GestureDetector>

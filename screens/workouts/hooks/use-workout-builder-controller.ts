@@ -117,6 +117,7 @@ export function useWorkoutBuilderController({
         .sort((a, b) => a.sortOrder - b.sortOrder)
         .map((exercise, index, exercises) => ({
           id: createExerciseDraft(exercise.name).id,
+          existingExerciseId: exercise.id,
           name: exercise.name,
           sets: String(exercise.sets),
           reps: String(exercise.reps),
@@ -326,6 +327,7 @@ export function useWorkoutBuilderController({
       }
 
       parsedExercises.push({
+        id: draft.existingExerciseId,
         name: draft.name,
         sets,
         reps,

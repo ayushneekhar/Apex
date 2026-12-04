@@ -35,7 +35,6 @@ import {
 
 import { createTabScreenOptions, styles } from "@/App.styles";
 import { AppText } from "@/components/ui/app-text";
-import type { AppTheme } from "@/constants/app-themes";
 import { designTokens } from "@/constants/design-system";
 import { useAppTheme } from "@/hooks/use-app-theme";
 import { triggerSelectionHaptic } from "@/lib/haptics";
@@ -53,7 +52,6 @@ import {
   downloadNitroOtaUpdate,
   reloadNitroOtaApp,
   subscribeNitroOtaRollbacks,
-  type NitroOtaUpdateCheck,
 } from "@/lib/nitro-ota";
 import AgentChangesScreen from "@/screens/AgentChangesScreen";
 import AnalyticsScreen from "@/screens/AnalyticsScreen";
@@ -101,29 +99,49 @@ const APP_TABS = [
   },
 ] as const;
 
-function RootTabs({
-  theme,
-  updateCheck,
-  updateBusy,
-  onDismissUpdate,
-  onApplyUpdate,
-}: {
-  theme: AppTheme;
-  updateCheck: NitroOtaUpdateCheck | null;
-  updateBusy: boolean;
-  onDismissUpdate: () => void;
-  onApplyUpdate: () => void;
-}) {
+function RootTabsScreen() {
+  const theme = useAppTheme();
   const insets = useSafeAreaInsets();
+  const updateCheck = useAppStore((state) => state.nitroOtaUpdateCheck);
+  const setNitroOtaUpdateCheck = useAppStore(
+    (state) => state.setNitroOtaUpdateCheck
+  );
+  const [updateBusy, setUpdateBusy] = useState(false);
+
   const showUpdatePrompt = Boolean(updateCheck?.hasUpdate && updateCheck.isCompatible);
   // Each scene is its own blur target; the tab bar blurs whichever one is focused.
   // The bar can't sit inside the view it blurs, so the whole navigator can't be the target.
   const blurTargets = useMemo(
-    () => new Map<string, RefObject<View | null>>(
+    () =>
+      new Map<string, RefObject<View | null>>(
         APP_TABS.map((tab) => [tab.name, createRef<View>()])
       ),
     []
   );
+
+  const handleDismissUpdate = useCallback(() => {
+    setNitroOtaUpdateCheck(null);
+  }, [setNitroOtaUpdateCheck]);
+
+  const handleApplyUpdate = useCallback(async () => {
+    setUpdateBusy(true);
+
+    try {
+      const result = await checkNitroOtaForUpdates();
+
+      if (!result?.hasUpdate || !result.isCompatible) {
+        setNitroOtaUpdateCheck(null);
+        return;
+      }
+
+      await downloadNitroOtaUpdate();
+      reloadNitroOtaApp();
+    } catch {
+      // No-op. Keep prompt available so the user can retry.
+    } finally {
+      setUpdateBusy(false);
+    }
+  }, [setNitroOtaUpdateCheck]);
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.palette.background }}>
@@ -180,7 +198,7 @@ function RootTabs({
           <AppText tone="muted">Would you like to update now?</AppText>
           <View style={styles.updatePromptActions}>
             <Pressable
-              onPress={onDismissUpdate}
+              onPress={handleDismissUpdate}
               style={({ pressed }) => [
                 styles.updatePromptButton,
                 {
@@ -194,7 +212,9 @@ function RootTabs({
               </AppText>
             </Pressable>
             <Pressable
-              onPress={onApplyUpdate}
+              onPress={() => {
+                void handleApplyUpdate();
+              }}
               disabled={updateBusy}
               style={({ pressed }) => [
                 styles.updatePromptButton,
@@ -228,14 +248,9 @@ export default function App() {
   const hydrated = useAppStore((state) => state.hydrated);
   const bootstrap = useAppStore((state) => state.bootstrap);
   const reloadFromSync = useAppStore((state) => state.reloadFromSync);
-  const activeRestTimer = useAppStore(
-    (state) => state.activeSession?.restTimer ?? null
-  );
-  const updateCheck = useAppStore((state) => state.nitroOtaUpdateCheck);
   const setNitroOtaUpdateCheck = useAppStore(
     (state) => state.setNitroOtaUpdateCheck
   );
-  const [updateBusy, setUpdateBusy] = useState(false);
 
   const [fontsLoaded] = useFonts({
     Unbounded_400Regular,
@@ -251,22 +266,20 @@ export default function App() {
     void configureRestNotifications().catch(() => undefined);
   }, []);
 
+  // Re-sync rest notification only when returning to foreground without subscribing
+  // root App to activeRestTimer changes (which would re-render the navigator on every set).
   useEffect(() => {
-    const syncNotification = () => {
-      if (activeRestTimer?.endsAt && activeRestTimer.endsAt > Date.now()) {
-        void syncRestCompleteNotification(activeRestTimer).catch(() => undefined);
-      }
-    };
-
-    syncNotification();
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active") {
-        syncNotification();
+        const restTimer = useAppStore.getState().activeSession?.restTimer ?? null;
+        if (restTimer?.endsAt && restTimer.endsAt > Date.now()) {
+          void syncRestCompleteNotification(restTimer).catch(() => undefined);
+        }
       }
     });
 
     return () => subscription.remove();
-  }, [activeRestTimer]);
+  }, []);
 
   useEffect(() => {
     return subscribeNitroOtaRollbacks((record) => {
@@ -339,30 +352,6 @@ export default function App() {
     };
   }, [appReady, setNitroOtaUpdateCheck]);
 
-  const handleDismissUpdate = useCallback(() => {
-    setNitroOtaUpdateCheck(null);
-  }, [setNitroOtaUpdateCheck]);
-
-  const handleApplyUpdate = useCallback(async () => {
-    setUpdateBusy(true);
-
-    try {
-      const result = await checkNitroOtaForUpdates();
-
-      if (!result?.hasUpdate || !result.isCompatible) {
-        setNitroOtaUpdateCheck(null);
-        return;
-      }
-
-      await downloadNitroOtaUpdate();
-      reloadNitroOtaApp();
-    } catch {
-      // No-op. Keep prompt available so the user can retry.
-    } finally {
-      setUpdateBusy(false);
-    }
-  }, [setNitroOtaUpdateCheck]);
-
   const navigationTheme = useMemo<Theme>(() => {
     return {
       ...DarkTheme,
@@ -398,19 +387,7 @@ export default function App() {
                 },
               }}
             >
-              <RootStack.Screen name="Tabs">
-                {() => (
-                  <RootTabs
-                    theme={theme}
-                    updateCheck={updateCheck}
-                    updateBusy={updateBusy}
-                    onDismissUpdate={handleDismissUpdate}
-                    onApplyUpdate={() => {
-                      void handleApplyUpdate();
-                    }}
-                  />
-                )}
-              </RootStack.Screen>
+              <RootStack.Screen name="Tabs" component={RootTabsScreen} />
               <RootStack.Screen
                 name="SessionDetails"
                 component={SessionDetailScreen}

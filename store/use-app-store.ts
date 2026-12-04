@@ -6,6 +6,7 @@ import {
   advanceWorkoutWeek,
   archiveWorkout as archiveWorkoutInDatabase,
   clearActiveWorkoutSession,
+  countActiveAgentChanges,
   createGym as createGymInDatabase,
   createWorkout,
   createWorkoutSession,
@@ -90,6 +91,7 @@ type AppStoreState = {
   detectedCoords: GymCoordinates | null;
   detectedDistanceMeters: number | null;
   agentChanges: AgentChangeLogEntry[];
+  activeAgentChangeCount: number;
   activeSession: ActiveWorkoutSession | null;
   nitroOtaUpdateCheck: NitroOtaUpdateCheck | null;
   bootstrap: () => Promise<void>;
@@ -140,6 +142,13 @@ type AppStoreState = {
     shouldStartRest: boolean;
     restSet: ActiveWorkoutSet | null;
   }>;
+  completeOrSetSessionSetReps: (
+    setId: string,
+    reps: number
+  ) => Promise<{
+    shouldStartRest: boolean;
+    restSet: ActiveWorkoutSet | null;
+  }>;
   setSessionSetCustomValues: (
     setId: string,
     reps: number,
@@ -163,6 +172,85 @@ function errorMessage(error: unknown): string {
   }
 
   return 'Something unexpected happened.';
+}
+
+// Serialized, coalesced active-session persistence queue so rapid mid-workout
+// taps never race concurrent SQLite writes or roll back newer state.
+let pendingSessionToSave: ActiveWorkoutSession | null = null;
+let activeSessionSaveLoop: Promise<void> | null = null;
+let sessionSaveGeneration = 0;
+
+function enqueueActiveSessionSave(
+  session: ActiveWorkoutSession,
+  onError?: (error: unknown) => void
+): Promise<void> {
+  pendingSessionToSave = session;
+  const gen = sessionSaveGeneration;
+
+  if (!activeSessionSaveLoop) {
+    activeSessionSaveLoop = (async () => {
+      while (pendingSessionToSave !== null && gen === sessionSaveGeneration) {
+        const next = pendingSessionToSave;
+        pendingSessionToSave = null;
+        try {
+          await saveActiveWorkoutSession(next);
+        } catch (error) {
+          onError?.(error);
+        }
+      }
+    })().finally(() => {
+      activeSessionSaveLoop = null;
+    });
+  }
+
+  return activeSessionSaveLoop;
+}
+
+async function clearQueuedActiveSession(): Promise<void> {
+  sessionSaveGeneration += 1;
+  pendingSessionToSave = null;
+  if (activeSessionSaveLoop) {
+    await activeSessionSaveLoop.catch(() => undefined);
+  }
+  await clearActiveWorkoutSession();
+}
+
+let detectGymInFlight: Promise<GymDetectionResult> | null = null;
+
+function sortWorkoutsByOrder(workouts: Workout[]): Workout[] {
+  return [...workouts].sort((a, b) => {
+    if (a.templateOrder !== b.templateOrder) {
+      return a.templateOrder - b.templateOrder;
+    }
+    return b.createdAt - a.createdAt;
+  });
+}
+
+function sortGymsByDefaultAndName(gyms: Gym[]): Gym[] {
+  return [...gyms].sort((a, b) => {
+    if (a.isDefault !== b.isDefault) {
+      return a.isDefault ? -1 : 1;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+}
+
+function normalizeActiveWorkoutOrdersInMemory(workouts: Workout[]): Workout[] {
+  const activeOrdered = workouts
+    .filter((w) => w.archivedAt === null)
+    .sort((a, b) => a.templateOrder - b.templateOrder || a.createdAt - b.createdAt);
+  const orderById = new Map<string, number>();
+  activeOrdered.forEach((w, idx) => orderById.set(w.id, idx + 1));
+
+  return sortWorkoutsByOrder(
+    workouts.map((w) => {
+      const nextOrder = orderById.get(w.id);
+      if (nextOrder === undefined || nextOrder === w.templateOrder) {
+        return w;
+      }
+      return { ...w, templateOrder: nextOrder };
+    })
+  );
 }
 
 function getTargetWeightKg(workout: Workout, exercise: Workout['exercises'][number]): number {
@@ -510,7 +598,7 @@ function resumeSession(session: ActiveWorkoutSession, now: number): ActiveWorkou
 
 type PersistedState = Pick<
   AppStoreState,
-  'settings' | 'workouts' | 'gyms' | 'agentChanges' | 'activeSession'
+  'settings' | 'workouts' | 'gyms' | 'activeAgentChangeCount' | 'activeSession'
 >;
 
 function resolveInitialSelectedGymId(
@@ -539,11 +627,11 @@ function resolveInitialSelectedGymId(
 }
 
 async function loadPersistedState(): Promise<PersistedState> {
-  const [settings, workouts, gyms, agentChanges, storedSession] = await Promise.all([
+  const [settings, workouts, gyms, activeAgentChangeCount, storedSession] = await Promise.all([
     loadSettings(),
     listWorkouts(),
     listGyms(),
-    listAgentChangeLogs(200),
+    countActiveAgentChanges(),
     loadActiveWorkoutSession(),
   ]);
 
@@ -551,7 +639,7 @@ async function loadPersistedState(): Promise<PersistedState> {
 
   if (activeSession && !workouts.some((workout) => workout.id === activeSession?.workoutId)) {
     activeSession = null;
-    await clearActiveWorkoutSession();
+    await clearQueuedActiveSession();
   }
 
   if (activeSession && !activeSession.isPaused) {
@@ -588,7 +676,7 @@ async function loadPersistedState(): Promise<PersistedState> {
     settings,
     workouts,
     gyms,
-    agentChanges,
+    activeAgentChangeCount,
     activeSession,
   };
 }
@@ -608,6 +696,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   detectedCoords: null,
   detectedDistanceMeters: null,
   agentChanges: [],
+  activeAgentChangeCount: 0,
   activeSession: null,
   nitroOtaUpdateCheck: null,
   bootstrap: async () => {
@@ -649,10 +738,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ workoutsLoading: true, error: null });
 
     try {
-      const [workouts, gyms, agentChanges] = await Promise.all([
+      const [workouts, gyms, activeAgentChangeCount] = await Promise.all([
         listWorkouts(),
         listGyms(),
-        listAgentChangeLogs(200),
+        countActiveAgentChanges(),
       ]);
       const activeSession = get().activeSession;
       const nextGym = resolveInitialSelectedGymId(
@@ -663,13 +752,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       );
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
-        await clearActiveWorkoutSession();
+        await clearQueuedActiveSession();
         set({
           workouts,
           gyms,
           selectedGymId: nextGym.selectedGymId,
           gymSelectionMode: nextGym.gymSelectionMode,
-          agentChanges,
+          activeAgentChangeCount,
           activeSession: null,
           error: null,
         });
@@ -679,7 +768,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           gyms,
           selectedGymId: nextGym.selectedGymId,
           gymSelectionMode: nextGym.gymSelectionMode,
-          agentChanges,
+          activeAgentChangeCount,
           error: null,
         });
       }
@@ -691,19 +780,20 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   refreshAgentChanges: async () => {
     try {
-      const agentChanges = await listAgentChangeLogs(200);
-      set({ agentChanges });
+      const agentChanges = await listAgentChangeLogs(200, false);
+      const activeAgentChangeCount = agentChanges.filter((item) => item.undoneAt === null).length;
+      set({ agentChanges, activeAgentChangeCount });
     } catch (error) {
       set({ error: errorMessage(error) });
     }
   },
   reloadFromSync: async () => {
     try {
-      const [settings, workouts, gyms, agentChanges] = await Promise.all([
+      const [settings, workouts, gyms, activeAgentChangeCount] = await Promise.all([
         loadSettings(),
         listWorkouts(),
         listGyms(),
-        listAgentChangeLogs(200),
+        countActiveAgentChanges(),
       ]);
       const activeSession = get().activeSession;
       const nextGym = resolveInitialSelectedGymId(
@@ -714,14 +804,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       );
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
-        await clearActiveWorkoutSession();
+        await clearQueuedActiveSession();
         set({
           settings,
           workouts,
           gyms,
           selectedGymId: nextGym.selectedGymId,
           gymSelectionMode: nextGym.gymSelectionMode,
-          agentChanges,
+          activeAgentChangeCount,
           activeSession: null,
         });
       } else {
@@ -731,7 +821,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           gyms,
           selectedGymId: nextGym.selectedGymId,
           gymSelectionMode: nextGym.gymSelectionMode,
-          agentChanges,
+          activeAgentChangeCount,
         });
       }
     } catch {
@@ -743,7 +833,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       const created = await createGymInDatabase(input);
-      const gyms = await listGyms();
+      const prevGyms = get().gyms;
+      const gyms = sortGymsByDefaultAndName([
+        ...(created.isDefault
+          ? prevGyms.map((g) => (g.isDefault ? { ...g, isDefault: false } : g))
+          : prevGyms),
+        created,
+      ]);
       const currentSelected = get().selectedGymId;
       const shouldSelect =
         created.isDefault || (currentSelected === null && get().gymSelectionMode === 'auto');
@@ -772,7 +868,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       const updated = await updateGymInDatabase(input);
-      const gyms = await listGyms();
+      const gyms = sortGymsByDefaultAndName(
+        get().gyms.map((g) => {
+          if (g.id === updated.id) {
+            return updated;
+          }
+          if (updated.isDefault && g.isDefault) {
+            return { ...g, isDefault: false };
+          }
+          return g;
+        })
+      );
       const activeSession = get().activeSession;
       let nextActiveSession = activeSession;
 
@@ -781,7 +887,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...activeSession,
           locationName: updated.name,
         };
-        await saveActiveWorkoutSession(nextActiveSession);
+        void enqueueActiveSessionSave(nextActiveSession);
       }
 
       set({
@@ -803,7 +909,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       await deleteGymInDatabase(gymId);
-      const [gyms, workouts] = await Promise.all([listGyms(), listWorkouts()]);
+      const gyms = get().gyms.filter((g) => g.id !== gymId);
+      const workouts = get().workouts.map((workout) => {
+        const hasLink = workout.sessions.some((s) => s.gymId === gymId);
+        if (!hasLink) {
+          return workout;
+        }
+        return {
+          ...workout,
+          sessions: workout.sessions.map((s) =>
+            s.gymId === gymId ? { ...s, gymId: null } : s
+          ),
+        };
+      });
       const activeSession = get().activeSession;
       let nextActiveSession = activeSession;
 
@@ -812,7 +930,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...activeSession,
           gymId: null,
         };
-        await saveActiveWorkoutSession(nextActiveSession);
+        void enqueueActiveSessionSave(nextActiveSession);
       }
 
       const nextGym = resolveInitialSelectedGymId(
@@ -843,7 +961,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       await setDefaultGymInDatabase(gymId);
-      const gyms = await listGyms();
+      const now = Date.now();
+      const gyms = sortGymsByDefaultAndName(
+        get().gyms.map((g) => {
+          const isDefault = gymId !== null && g.id === gymId;
+          if (g.isDefault === isDefault) {
+            return g;
+          }
+          return { ...g, isDefault, updatedAt: isDefault ? now : g.updatedAt };
+        })
+      );
       const currentMode = get().gymSelectionMode;
       const shouldUpdateSelected =
         currentMode === 'auto' && get().gymDetectionStatus !== 'matched_gps';
@@ -879,7 +1006,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         gymId: chosenGym?.id ?? null,
         locationName: chosenGym?.name ?? null,
       };
-      await saveActiveWorkoutSession(nextActiveSession);
     }
 
     set({
@@ -887,28 +1013,117 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       gymSelectionMode: nextMode,
       activeSession: nextActiveSession,
     });
+
+    if (nextActiveSession) {
+      void enqueueActiveSessionSave(nextActiveSession, (error) => {
+        set({ error: errorMessage(error) });
+      });
+    }
   },
   detectCurrentGym: async (options) => {
-    const gyms = get().gyms;
-    const force = options?.force === true;
-    const requestPermission = options?.requestPermission === true;
-    const attachToActiveSession = options?.attachToActiveSession === true;
-
-    if (gyms.length === 0) {
-      set({ gymDetectionStatus: 'idle', detectedDistanceMeters: null });
-      return { gym: null, distanceMeters: null, matchedBy: 'none', coords: null };
+    if (detectGymInFlight && !options?.force && !options?.requestPermission) {
+      return detectGymInFlight;
     }
 
-    const hasAnyGpsGym = gyms.some(
-      (gym) => gym.latitude !== null && gym.longitude !== null
-    );
+    const run = (async (): Promise<GymDetectionResult> => {
+      const gyms = get().gyms;
+      const force = options?.force === true;
+      const requestPermission = options?.requestPermission === true;
+      const attachToActiveSession = options?.attachToActiveSession === true;
 
-    if (!hasAnyGpsGym) {
-      const resolved = resolveGymForLocation(gyms, null);
+      if (gyms.length === 0) {
+        set({ gymDetectionStatus: 'idle', detectedDistanceMeters: null });
+        return { gym: null, distanceMeters: null, matchedBy: 'none', coords: null };
+      }
+
+      const hasAnyGpsGym = gyms.some(
+        (gym) => gym.latitude !== null && gym.longitude !== null
+      );
+
+      if (!hasAnyGpsGym) {
+        const resolved = resolveGymForLocation(gyms, null);
+        const canAutoSelect = force || get().gymSelectionMode === 'auto';
+        set({
+          gymDetectionStatus: resolved.matchedBy === 'default' ? 'matched_default' : 'no_match',
+          detectedDistanceMeters: null,
+          ...(canAutoSelect
+            ? {
+                selectedGymId: resolved.gym?.id ?? null,
+                gymSelectionMode: 'auto' as const,
+              }
+            : {}),
+        });
+        return resolved;
+      }
+
+      set({ gymDetectionStatus: 'detecting' });
+
+      const fix = await getCurrentCoordinates({
+        requestPermission,
+        highAccuracy: false,
+        timeoutMs: requestPermission ? 8_000 : 4_500,
+        allowLastKnown: !force,
+      });
+
+      const latestGyms = get().gyms;
+      const coords = fix.ok ? fix.coords : null;
+      const resolved = resolveGymForLocation(latestGyms, coords);
+
+      let nextStatus: GymDetectionStatus;
+      if (resolved.matchedBy === 'gps') {
+        nextStatus = 'matched_gps';
+      } else if (!fix.ok) {
+        if (fix.reason === 'permission_denied') {
+          nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'permission_denied';
+        } else if (fix.reason === 'services_disabled') {
+          nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'services_disabled';
+        } else if (fix.reason === 'unavailable') {
+          nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'unavailable';
+        } else {
+          nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'no_match';
+        }
+      } else {
+        nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'no_match';
+      }
+
       const canAutoSelect = force || get().gymSelectionMode === 'auto';
+      let nextActiveSession = get().activeSession;
+      let sessionMutated = false;
+
+      if (
+        attachToActiveSession &&
+        nextActiveSession &&
+        canAutoSelect &&
+        (resolved.matchedBy === 'gps' || (resolved.gym && !nextActiveSession.gymId))
+      ) {
+        nextActiveSession = {
+          ...nextActiveSession,
+          gymId: resolved.gym?.id ?? nextActiveSession.gymId,
+          locationName: resolved.gym?.name ?? nextActiveSession.locationName,
+          latitude: coords?.latitude ?? nextActiveSession.latitude,
+          longitude: coords?.longitude ?? nextActiveSession.longitude,
+        };
+        sessionMutated = true;
+      } else if (
+        attachToActiveSession &&
+        nextActiveSession &&
+        coords &&
+        nextActiveSession.latitude === null &&
+        nextActiveSession.longitude === null
+      ) {
+        nextActiveSession = {
+          ...nextActiveSession,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+        };
+        sessionMutated = true;
+      }
+
       set({
-        gymDetectionStatus: resolved.matchedBy === 'default' ? 'matched_default' : 'no_match',
-        detectedDistanceMeters: null,
+        gymDetectionStatus: nextStatus,
+        detectedCoords: coords ?? get().detectedCoords,
+        detectedDistanceMeters: resolved.distanceMeters,
+        activeSession: nextActiveSession,
         ...(canAutoSelect
           ? {
               selectedGymId: resolved.gym?.id ?? null,
@@ -916,85 +1131,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
           : {}),
       });
-      return resolved;
-    }
 
-    set({ gymDetectionStatus: 'detecting' });
-
-    const fix = await getCurrentCoordinates({
-      requestPermission,
-      highAccuracy: false,
-      timeoutMs: requestPermission ? 8_000 : 4_500,
-      allowLastKnown: !force,
-    });
-
-    const latestGyms = get().gyms;
-    const coords = fix.ok ? fix.coords : null;
-    const resolved = resolveGymForLocation(latestGyms, coords);
-
-    let nextStatus: GymDetectionStatus;
-    if (resolved.matchedBy === 'gps') {
-      nextStatus = 'matched_gps';
-    } else if (!fix.ok) {
-      if (fix.reason === 'permission_denied') {
-        nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'permission_denied';
-      } else if (fix.reason === 'services_disabled') {
-        nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'services_disabled';
-      } else if (fix.reason === 'unavailable') {
-        nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'unavailable';
-      } else {
-        nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'no_match';
+      if (sessionMutated && nextActiveSession) {
+        void enqueueActiveSessionSave(nextActiveSession);
       }
-    } else {
-      nextStatus = resolved.matchedBy === 'default' ? 'matched_default' : 'no_match';
-    }
 
-    const canAutoSelect = force || get().gymSelectionMode === 'auto';
-    let nextActiveSession = get().activeSession;
+      return resolved;
+    })();
 
-    if (
-      attachToActiveSession &&
-      nextActiveSession &&
-      canAutoSelect &&
-      (resolved.matchedBy === 'gps' || (resolved.gym && !nextActiveSession.gymId))
-    ) {
-      nextActiveSession = {
-        ...nextActiveSession,
-        gymId: resolved.gym?.id ?? nextActiveSession.gymId,
-        locationName: resolved.gym?.name ?? nextActiveSession.locationName,
-        latitude: coords?.latitude ?? nextActiveSession.latitude,
-        longitude: coords?.longitude ?? nextActiveSession.longitude,
-      };
-      await saveActiveWorkoutSession(nextActiveSession).catch(() => undefined);
-    } else if (
-      attachToActiveSession &&
-      nextActiveSession &&
-      coords &&
-      nextActiveSession.latitude === null &&
-      nextActiveSession.longitude === null
-    ) {
-      nextActiveSession = {
-        ...nextActiveSession,
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-      };
-      await saveActiveWorkoutSession(nextActiveSession).catch(() => undefined);
-    }
-
-    set({
-      gymDetectionStatus: nextStatus,
-      detectedCoords: coords ?? get().detectedCoords,
-      detectedDistanceMeters: resolved.distanceMeters,
-      activeSession: nextActiveSession,
-      ...(canAutoSelect
-        ? {
-            selectedGymId: resolved.gym?.id ?? null,
-            gymSelectionMode: 'auto' as const,
-          }
-        : {}),
+    detectGymInFlight = run;
+    void run.finally(() => {
+      if (detectGymInFlight === run) {
+        detectGymInFlight = null;
+      }
     });
-
-    return resolved;
+    return run;
   },
   undoAgentChange: async (changeLogId) => {
     set({ mutating: true, error: null });
@@ -1004,15 +1155,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const [settings, workouts, agentChanges] = await Promise.all([
         loadSettings(),
         listWorkouts(),
-        listAgentChangeLogs(200),
+        listAgentChangeLogs(200, false),
       ]);
+      const activeAgentChangeCount = agentChanges.filter((item) => item.undoneAt === null).length;
       const activeSession = get().activeSession;
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
-        await clearActiveWorkoutSession();
-        set({ settings, workouts, agentChanges, activeSession: null, error: null });
+        await clearQueuedActiveSession();
+        set({
+          settings,
+          workouts,
+          agentChanges,
+          activeAgentChangeCount,
+          activeSession: null,
+          error: null,
+        });
       } else {
-        set({ settings, workouts, agentChanges, error: null });
+        set({ settings, workouts, agentChanges, activeAgentChangeCount, error: null });
       }
 
       if (undone) {
@@ -1034,15 +1193,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const [settings, workouts, agentChanges] = await Promise.all([
         loadSettings(),
         listWorkouts(),
-        listAgentChangeLogs(200),
+        listAgentChangeLogs(200, false),
       ]);
+      const activeAgentChangeCount = agentChanges.filter((item) => item.undoneAt === null).length;
       const activeSession = get().activeSession;
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
-        await clearActiveWorkoutSession();
-        set({ settings, workouts, agentChanges, activeSession: null, error: null });
+        await clearQueuedActiveSession();
+        set({
+          settings,
+          workouts,
+          agentChanges,
+          activeAgentChangeCount,
+          activeSession: null,
+          error: null,
+        });
       } else {
-        set({ settings, workouts, agentChanges, error: null });
+        set({ settings, workouts, agentChanges, activeAgentChangeCount, error: null });
       }
 
       if (undoneCount > 0) {
@@ -1081,7 +1248,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return false;
       }
 
-      await initializeDatabase();
+      await initializeDatabase({ force: true });
       const persistedState = await loadPersistedState();
       const initialGym = resolveInitialSelectedGymId(
         persistedState.gyms,
@@ -1092,6 +1259,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       set({
         ...persistedState,
+        agentChanges: [],
         selectedGymId: initialGym.selectedGymId,
         gymSelectionMode: initialGym.gymSelectionMode,
         gymDetectionStatus: initialGym.selectedGymId ? 'matched_default' : 'idle',
@@ -1112,7 +1280,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       await importDatabaseBackupBytes(bytes);
-      await initializeDatabase();
+      await initializeDatabase({ force: true });
       const persistedState = await loadPersistedState();
       const initialGym = resolveInitialSelectedGymId(
         persistedState.gyms,
@@ -1123,6 +1291,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       set({
         ...persistedState,
+        agentChanges: [],
         selectedGymId: initialGym.selectedGymId,
         gymSelectionMode: initialGym.gymSelectionMode,
         gymDetectionStatus: initialGym.selectedGymId ? 'matched_default' : 'idle',
@@ -1168,9 +1337,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ mutating: true, error: null });
 
     try {
-      await createWorkout(input);
-      const workouts = await listWorkouts();
-      set({ workouts, error: null });
+      const created = await createWorkout(input);
+      const prevWorkouts = get().workouts;
+      const nextWorkouts = sortWorkoutsByOrder([
+        ...prevWorkouts.map((w) =>
+          w.archivedAt === null && w.templateOrder >= created.templateOrder
+            ? { ...w, templateOrder: w.templateOrder + 1 }
+            : w
+        ),
+        created,
+      ]);
+      set({ workouts: nextWorkouts, error: null });
       requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -1183,9 +1360,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ mutating: true, error: null });
 
     try {
-      await updateWorkout(input);
-      const workouts = await listWorkouts();
-      set({ workouts, error: null });
+      const updated = await updateWorkout(input);
+      const nextWorkouts = sortWorkoutsByOrder(
+        get().workouts.map((w) => {
+          if (w.id === updated.id) {
+            return {
+              ...w,
+              name: updated.name,
+              templateOrder: updated.templateOrder,
+              exercises: updated.exercises,
+            };
+          }
+          if (w.archivedAt !== null) {
+            return w;
+          }
+          if (
+            updated.templateOrder < updated.previousOrder &&
+            w.templateOrder >= updated.templateOrder &&
+            w.templateOrder < updated.previousOrder
+          ) {
+            return { ...w, templateOrder: w.templateOrder + 1 };
+          }
+          if (
+            updated.templateOrder > updated.previousOrder &&
+            w.templateOrder <= updated.templateOrder &&
+            w.templateOrder > updated.previousOrder
+          ) {
+            return { ...w, templateOrder: w.templateOrder - 1 };
+          }
+          return w;
+        })
+      );
+      set({ workouts: nextWorkouts, error: null });
       requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -1198,9 +1404,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ mutating: true, error: null });
 
     try {
-      await createWorkoutSession(input);
-      const workouts = await listWorkouts();
-      set({ workouts, error: null });
+      const createdSession = await createWorkoutSession(input);
+      const nextWorkouts = get().workouts.map((w) => {
+        if (w.id !== createdSession.workoutId) {
+          return w;
+        }
+        return {
+          ...w,
+          sessions: [createdSession, ...w.sessions].sort((a, b) => b.performedAt - a.performedAt),
+        };
+      });
+      set({ workouts: nextWorkouts, error: null });
       requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -1213,9 +1427,52 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ mutating: true, error: null });
 
     try {
-      await updateWorkoutSession(input);
-      const workouts = await listWorkouts();
-      set({ workouts, error: null });
+      const updated = await updateWorkoutSession(input);
+      const prevWorkouts = get().workouts;
+      let existingSession: Workout['sessions'][number] | null = null;
+      for (const w of prevWorkouts) {
+        const match = w.sessions.find((s) => s.id === updated.sessionId);
+        if (match) {
+          existingSession = match;
+          break;
+        }
+      }
+
+      const patchedSession: Workout['sessions'][number] = {
+        id: updated.sessionId,
+        workoutId: updated.workoutId,
+        performedAt: updated.performedAt,
+        durationMs: updated.durationMs,
+        bodyweightKg: updated.bodyweightKg,
+        gymId: updated.gymId,
+        locationName: updated.locationName,
+        latitude: updated.latitude,
+        longitude: updated.longitude,
+        source: existingSession?.source ?? 'user',
+        agentName: existingSession?.agentName ?? null,
+        agentModifiedAt: existingSession?.agentModifiedAt ?? null,
+        sets: updated.sets,
+        exerciseNotes: existingSession?.exerciseNotes ?? [],
+      };
+
+      const nextWorkouts = prevWorkouts.map((w) => {
+        const hadSession = w.sessions.some((s) => s.id === updated.sessionId);
+        if (w.id === updated.workoutId) {
+          const filtered = w.sessions.filter((s) => s.id !== updated.sessionId);
+          return {
+            ...w,
+            sessions: [patchedSession, ...filtered].sort((a, b) => b.performedAt - a.performedAt),
+          };
+        }
+        if (hadSession) {
+          return {
+            ...w,
+            sessions: w.sessions.filter((s) => s.id !== updated.sessionId),
+          };
+        }
+        return w;
+      });
+      set({ workouts: nextWorkouts, error: null });
       requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -1229,8 +1486,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       await advanceWorkoutWeek(workoutId);
-      const workouts = await listWorkouts();
-      set({ workouts, error: null });
+      const nextWorkouts = get().workouts.map((w) =>
+        w.id === workoutId ? { ...w, weeksCompleted: w.weeksCompleted + 1 } : w
+      );
+      set({ workouts: nextWorkouts, error: null });
       requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -1243,16 +1502,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ mutating: true, error: null });
 
     try {
-      await archiveWorkoutInDatabase(workoutId);
+      const archivedAt = await archiveWorkoutInDatabase(workoutId);
 
       const activeSession = get().activeSession;
       if (activeSession?.workoutId === workoutId) {
-        await clearActiveWorkoutSession();
+        await clearQueuedActiveSession();
       }
 
-      const workouts = await listWorkouts();
+      const nextWorkouts = normalizeActiveWorkoutOrdersInMemory(
+        get().workouts.map((w) => (w.id === workoutId ? { ...w, archivedAt } : w))
+      );
       set({
-        workouts,
+        workouts: nextWorkouts,
         activeSession: activeSession?.workoutId === workoutId ? null : activeSession,
         error: null,
       });
@@ -1268,9 +1529,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ mutating: true, error: null });
 
     try {
-      await restoreWorkoutInDatabase(workoutId);
-      const workouts = await listWorkouts();
-      set({ workouts, error: null });
+      const nextOrder = await restoreWorkoutInDatabase(workoutId);
+      const nextWorkouts = sortWorkoutsByOrder(
+        get().workouts.map((w) =>
+          w.id === workoutId ? { ...w, archivedAt: null, templateOrder: nextOrder } : w
+        )
+      );
+      set({ workouts: nextWorkouts, error: null });
       requestSync();
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -1321,9 +1586,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       exerciseNotes: {},
     };
 
-    void requestRestNotificationPermission().catch(() => false);
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void requestRestNotificationPermission().catch(() => false);
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
 
     // Non-blocking background GPS check on workout start if in auto mode
     if (
@@ -1341,8 +1608,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       throw new Error('Finish or discard the current active workout first.');
     }
 
-    await ensureQuickWorkout();
-    const workouts = await listWorkouts();
+    const quickWorkout = await ensureQuickWorkout();
+    const existingWorkouts = get().workouts;
+    const workouts = existingWorkouts.some((w) => w.id === QUICK_WORKOUT_ID)
+      ? existingWorkouts
+      : [...existingWorkouts, quickWorkout];
     const { gyms, selectedGymId, gymSelectionMode, detectedCoords } = get();
     const matchedSelectedGym = selectedGymId
       ? gyms.find((gym) => gym.id === selectedGymId) ?? null
@@ -1369,9 +1639,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       exerciseNotes: {},
     };
 
-    void requestRestNotificationPermission().catch(() => false);
-    await saveActiveWorkoutSession(nextSession);
     set({ workouts, activeSession: nextSession, error: null });
+    void requestRestNotificationPermission().catch(() => false);
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
 
     if (
       gymSelectionMode === 'auto' &&
@@ -1430,8 +1702,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ),
     };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   addWarmupSet: async (workoutExerciseId, unit) => {
     const session = get().activeSession;
@@ -1483,8 +1757,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const nextSession = { ...session, sets: [...session.sets, warmupSet] };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   removeWarmupSet: async (setId) => {
     const session = get().activeSession;
@@ -1517,8 +1793,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const nextSession = { ...session, sets: remainingSets };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   setActiveSessionExerciseNote: async (workoutExerciseId, note) => {
     const session = get().activeSession;
@@ -1533,8 +1811,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       exerciseNotes: trimmed ? { ...otherNotes, [workoutExerciseId]: trimmed } : otherNotes,
     };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   setActiveWorkoutBodyweight: async (bodyweightKg) => {
     const session = get().activeSession;
@@ -1554,8 +1834,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       bodyweightKg: normalizedBodyweight,
     };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   pauseActiveWorkoutSession: async () => {
     const session = get().activeSession;
@@ -1568,8 +1850,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       restoredFromAppClose: false,
     };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   resumeActiveWorkoutSession: async () => {
     const session = get().activeSession;
@@ -1579,8 +1863,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     const nextSession = resumeSession(session, Date.now());
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   decrementOrCompleteSessionSet: async (setId) => {
     const session = get().activeSession;
@@ -1669,7 +1955,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     set({ activeSession: nextSessionWithRestTimer, error: null });
 
-    const notificationUpdate = (async () => {
+    void (async () => {
       if (
         previousRestTimer?.notificationId &&
         previousRestTimer.notificationId !== nextRestTimer?.notificationId
@@ -1685,22 +1971,95 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
     })().catch(() => undefined);
 
-    try {
-      await saveActiveWorkoutSession(nextSessionWithRestTimer);
-      await notificationUpdate;
-    } catch (error) {
-      await notificationUpdate;
+    void enqueueActiveSessionSave(nextSessionWithRestTimer, (error) => {
+      set({ error: errorMessage(error) });
+    });
 
-      if (
-        nextRestTimer?.notificationId &&
-        nextRestTimer.notificationId !== previousRestTimer?.notificationId
-      ) {
-        await cancelScheduledNotification(nextRestTimer.notificationId).catch(() => undefined);
+    return {
+      shouldStartRest: shouldStartRest && !shouldSkipRestForSuperset,
+      restSet: completedSet,
+    };
+  },
+  completeOrSetSessionSetReps: async (setId, reps) => {
+    const session = get().activeSession;
+    if (!session) {
+      return { shouldStartRest: false, restSet: null };
+    }
+
+    const normalizedReps = Math.max(0, Math.floor(reps));
+    const target = session.sets.find((setEntry) => setEntry.id === setId);
+    if (!target || target.actualReps === normalizedReps) {
+      return { shouldStartRest: false, restSet: null };
+    }
+
+    const completedAt = Date.now();
+    const isCompletingPending = target.actualReps === 0 && normalizedReps > 0;
+    let completedSet: ActiveWorkoutSet | null = null;
+    let shouldStartRest = false;
+
+    const nextSets = session.sets.map((setEntry) => {
+      if (setEntry.id !== setId) {
+        return setEntry;
       }
 
-      set({ activeSession: session, error: errorMessage(error) });
-      throw error;
+      const nextSet: ActiveWorkoutSet = {
+        ...setEntry,
+        actualReps: normalizedReps,
+        completedAt:
+          normalizedReps > 0 ? (setEntry.actualReps > 0 ? setEntry.completedAt : completedAt) : null,
+      };
+
+      if (isCompletingPending && !setEntry.isWarmup) {
+        completedSet = nextSet;
+        shouldStartRest = true;
+      }
+
+      return nextSet;
+    });
+
+    const updatedSession = {
+      ...session,
+      sets: nextSets,
+    };
+    const nextSession = {
+      ...updatedSession,
+      currentExerciseId:
+        completedSet && shouldStartRest
+          ? getNextCurrentExerciseIdAfterCompletion(updatedSession, completedSet)
+          : isCompletingPending
+            ? target.workoutExerciseId
+            : updatedSession.currentExerciseId ?? getFirstPendingExerciseId(updatedSession),
+    };
+
+    const shouldSkipRestForSuperset =
+      target.supersetExerciseId !== null &&
+      nextSession.currentExerciseId === target.supersetExerciseId;
+    const nextRestTimer =
+      completedSet && shouldStartRest && !shouldSkipRestForSuperset
+        ? buildActiveRestTimer(nextSession, completedSet, completedAt)
+        : nextSession.restTimer;
+    const nextSessionWithRestTimer = {
+      ...nextSession,
+      restTimer: nextRestTimer,
+    };
+    const previousRestTimer = session.restTimer;
+
+    set({ activeSession: nextSessionWithRestTimer, error: null });
+
+    if (nextRestTimer?.notificationId !== previousRestTimer?.notificationId) {
+      void (async () => {
+        if (previousRestTimer?.notificationId) {
+          await cancelScheduledNotification(previousRestTimer.notificationId);
+        }
+        if (nextRestTimer) {
+          await scheduleRestCompleteNotification(nextRestTimer);
+        }
+      })().catch(() => undefined);
     }
+
+    void enqueueActiveSessionSave(nextSessionWithRestTimer, (error) => {
+      set({ error: errorMessage(error) });
+    });
 
     return {
       shouldStartRest: shouldStartRest && !shouldSkipRestForSuperset,
@@ -1778,8 +2137,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       sets: nextSets,
     };
 
-    await saveActiveWorkoutSession(nextSession);
     set({ activeSession: nextSession, error: null });
+    void enqueueActiveSessionSave(nextSession, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   updateActiveSessionExerciseTargets: async (workoutExerciseId, sets, reps, exerciseName) => {
     const session = get().activeSession;
@@ -1882,8 +2243,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ),
     };
 
-    await saveActiveWorkoutSession(nextSessionWithCurrentExercise);
     set({ activeSession: nextSessionWithCurrentExercise, error: null });
+    void enqueueActiveSessionSave(nextSessionWithCurrentExercise, (error) => {
+      set({ error: errorMessage(error) });
+    });
   },
   finishActiveWorkoutSession: async () => {
     const session = get().activeSession;
@@ -1901,7 +2264,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await cancelScheduledNotification(session.restTimer.notificationId).catch(() => undefined);
       }
 
-      const sessionId = await createWorkoutSession({
+      const createdSession = await createWorkoutSession({
         workoutId: session.workoutId,
         performedAt: finishedAt,
         durationMs: getElapsedSessionMs(session, finishedAt),
@@ -1945,17 +2308,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         ),
       });
 
-      const workouts = await listWorkouts();
-      await clearActiveWorkoutSession();
+      await clearQueuedActiveSession();
+
+      const nextWorkouts = get().workouts.map((w) => {
+        if (w.id !== createdSession.workoutId) {
+          return w;
+        }
+        return {
+          ...w,
+          sessions: [createdSession, ...w.sessions].sort((a, b) => b.performedAt - a.performedAt),
+        };
+      });
 
       set({
-        workouts,
+        workouts: nextWorkouts,
         activeSession: null,
         error: null,
       });
       requestSync();
 
-      return { workoutId: session.workoutId, sessionId };
+      return { workoutId: session.workoutId, sessionId: createdSession.id };
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -1975,8 +2347,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await cancelScheduledNotification(session.restTimer.notificationId).catch(() => undefined);
       }
 
-      await clearActiveWorkoutSession();
       set({ activeSession: null, error: null });
+      await clearQueuedActiveSession();
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;

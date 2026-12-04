@@ -71,6 +71,8 @@ export type Workout = AuthorProvenance & {
 };
 
 export type NewWorkoutExerciseInput = {
+  /** Preserves existing exercise ID across template edits when provided. */
+  id?: string;
   name: string;
   sets: number;
   reps: number;

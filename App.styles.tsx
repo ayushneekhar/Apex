@@ -47,7 +47,7 @@ export function createTabScreenOptions(
   return {
     headerShown: false,
     animation: "shift",
-    lazy: false,
+    lazy: true,
     sceneStyle: {
       backgroundColor: theme.palette.background,
     },

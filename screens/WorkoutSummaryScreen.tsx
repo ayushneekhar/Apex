@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useMemo, useState, type ComponentProps } from 'react';
+import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
 import Animated, {
   Easing,
@@ -49,11 +49,50 @@ function formatCount(value: number): string {
     : rounded.toLocaleString();
 }
 
+function formatRounded(value: number): string {
+  return String(Math.round(value));
+}
+
+function formatSessionNumber(value: number): string {
+  return `#${Math.round(value)}`;
+}
+
+function formatXpEarned(value: number): string {
+  return `+${Math.round(value)}`;
+}
+
 function enterAt(step: number) {
   return FadeInDown.delay(step * STAGGER_MS).duration(420).easing(Easing.out(Easing.cubic));
 }
 
-function StatTile({
+/**
+ * Isolated leaf counter so 60fps requestAnimationFrame updates only re-render
+ * a single Text node instead of the entire WorkoutSummaryScreen + Skia ring.
+ */
+const CountUpText = memo(function CountUpText({
+  target,
+  delayMs = 0,
+  durationMs,
+  format = formatRounded,
+  suffix,
+  ...textProps
+}: {
+  target: number;
+  delayMs?: number;
+  durationMs?: number;
+  format?: (value: number) => string;
+  suffix?: ReactNode;
+} & Omit<ComponentProps<typeof AppText>, 'children'>) {
+  const value = useCountUp(target, delayMs, durationMs);
+  return (
+    <AppText {...textProps}>
+      {format(value)}
+      {suffix}
+    </AppText>
+  );
+});
+
+const StatTile = memo(function StatTile({
   theme,
   icon,
   label,
@@ -64,7 +103,7 @@ function StatTile({
   theme: AppTheme;
   icon: ComponentProps<typeof Ionicons>['name'];
   label: string;
-  value: string;
+  value: ReactNode;
   unit?: string;
   badge?: { text: string; positive: boolean } | null;
 }) {
@@ -86,9 +125,13 @@ function StatTile({
         </AppText>
       </View>
       <View style={styles.tileValueRow}>
-        <AppText variant="title" numberOfLines={1} adjustsFontSizeToFit>
-          {value}
-        </AppText>
+        {typeof value === 'string' ? (
+          <AppText variant="title" numberOfLines={1} adjustsFontSizeToFit>
+            {value}
+          </AppText>
+        ) : (
+          value
+        )}
         {unit ? (
           <AppText variant="micro" tone="muted" style={styles.tileUnit}>
             {unit}
@@ -102,9 +145,9 @@ function StatTile({
       ) : null}
     </View>
   );
-}
+});
 
-function XpBar({
+const XpBar = memo(function XpBar({
   theme,
   before,
   after,
@@ -114,6 +157,7 @@ function XpBar({
   after: LevelProgress;
 }) {
   const fill = useSharedValue(before.xpIntoLevel / before.xpForLevel);
+  const trackWidth = useSharedValue(0);
   const leveledUp = after.level > before.level;
 
   useEffect(() => {
@@ -129,20 +173,29 @@ function XpBar({
     );
   }, [after, fill, leveledUp]);
 
-  const fillStyle = useAnimatedStyle(() => ({ width: `${fill.value * 100}%` }));
+  // GPU-composited horizontal slide (clipped by track overflow:'hidden') — zero layout thrashing.
+  const fillStyle = useAnimatedStyle(() => ({
+    opacity: trackWidth.value > 0 ? 1 : 0,
+    transform: [{ translateX: (fill.value - 1) * trackWidth.value }],
+  }));
 
   return (
-    <View style={[styles.xpTrack, { backgroundColor: theme.palette.panelSoft }]}>
+    <View
+      style={[styles.xpTrack, { backgroundColor: theme.palette.panelSoft }]}
+      onLayout={(event) => {
+        trackWidth.value = event.nativeEvent.layout.width;
+      }}
+    >
       <Animated.View
         style={[
           styles.xpFill,
-          { backgroundColor: theme.palette.accent, shadowColor: theme.palette.accent },
+          { width: '100%', backgroundColor: theme.palette.accent, shadowColor: theme.palette.accent },
           fillStyle,
         ]}
       />
     </View>
   );
-}
+});
 
 export default function WorkoutSummaryScreen() {
   const theme = useAppTheme();
@@ -184,17 +237,6 @@ export default function WorkoutSummaryScreen() {
     [theme]
   );
 
-  const sessionNumber = useCountUp(summary?.sessionNumber ?? 0, 250, 1100);
-  const weekStreak = useCountUp(summary?.weekStreak ?? 0, 2 * STAGGER_MS + 200);
-  const durationMs = useCountUp(summary?.durationMs ?? 0, 3 * STAGGER_MS + 200);
-  const volume = useCountUp(
-    convertKgToUnit(summary?.volumeKg ?? 0, weightUnit),
-    3 * STAGGER_MS + 200
-  );
-  const completedSets = useCountUp(summary?.completedSets ?? 0, 4 * STAGGER_MS + 200);
-  const totalReps = useCountUp(summary?.totalReps ?? 0, 4 * STAGGER_MS + 200);
-  const xpEarned = useCountUp(summary?.xpEarned ?? 0, XP_BAR_DELAY_MS);
-
   const handleDone = () => navigation.goBack();
 
   if (!summary) {
@@ -216,6 +258,7 @@ export default function WorkoutSummaryScreen() {
     summary.plannedSets > 0 ? summary.completedSets / summary.plannedSets : 1;
   const leveledUp = summary.levelAfter.level > summary.levelBefore.level;
   const volumeDelta = summary.volumeDeltaPct;
+  const volumeInUnit = convertKgToUnit(summary.volumeKg, weightUnit);
   let step = 0;
 
   return (
@@ -250,14 +293,16 @@ export default function WorkoutSummaryScreen() {
             <AppText variant="micro" tone="muted">
               Workout
             </AppText>
-            <AppText
+            <CountUpText
+              target={summary.sessionNumber}
+              delayMs={250}
+              durationMs={1100}
+              format={formatSessionNumber}
               variant="display"
               numberOfLines={1}
               adjustsFontSizeToFit
               style={styles.ringNumber}
-            >
-              #{Math.round(sessionNumber)}
-            </AppText>
+            />
             <AppText variant="label" tone="accent">
               {Math.round(completion * 100)}%
             </AppText>
@@ -275,9 +320,12 @@ export default function WorkoutSummaryScreen() {
           <View style={styles.streakMain}>
             <Ionicons name="flame" size={44} color={theme.palette.accent} />
             <View>
-              <AppText variant="display" style={styles.streakNumber}>
-                {Math.round(weekStreak)}
-              </AppText>
+              <CountUpText
+                target={summary.weekStreak}
+                delayMs={2 * STAGGER_MS + 200}
+                variant="display"
+                style={styles.streakNumber}
+              />
               <AppText variant="micro" tone="muted">
                 Week streak
               </AppText>
@@ -311,13 +359,35 @@ export default function WorkoutSummaryScreen() {
             theme={theme}
             icon="time-outline"
             label="Time"
-            value={summary.durationMs === null ? '—' : formatDuration(durationMs)}
+            value={
+              summary.durationMs === null ? (
+                '—'
+              ) : (
+                <CountUpText
+                  target={summary.durationMs}
+                  delayMs={3 * STAGGER_MS + 200}
+                  format={formatDuration}
+                  variant="title"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                />
+              )
+            }
           />
           <StatTile
             theme={theme}
             icon="barbell-outline"
             label="Volume"
-            value={formatCount(volume)}
+            value={
+              <CountUpText
+                target={volumeInUnit}
+                delayMs={3 * STAGGER_MS + 200}
+                format={formatCount}
+                variant="title"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              />
+            }
             unit={weightUnit}
             badge={
               volumeDelta === null || Math.round(volumeDelta) === 0
@@ -335,14 +405,31 @@ export default function WorkoutSummaryScreen() {
             theme={theme}
             icon="layers-outline"
             label="Sets"
-            value={String(Math.round(completedSets))}
+            value={
+              <CountUpText
+                target={summary.completedSets}
+                delayMs={4 * STAGGER_MS + 200}
+                variant="title"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              />
+            }
             unit={`/ ${summary.plannedSets}`}
           />
           <StatTile
             theme={theme}
             icon="repeat-outline"
             label="Reps"
-            value={formatCount(totalReps)}
+            value={
+              <CountUpText
+                target={summary.totalReps}
+                delayMs={4 * STAGGER_MS + 200}
+                format={formatCount}
+                variant="title"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              />
+            }
           />
         </Animated.View>
 
@@ -382,12 +469,18 @@ export default function WorkoutSummaryScreen() {
           ]}
         >
           <View style={styles.xpHeader}>
-            <AppText variant="title" tone="accent">
-              +{Math.round(xpEarned)}
-              <AppText variant="label" tone="accent">
-                {' '}XP
-              </AppText>
-            </AppText>
+            <CountUpText
+              target={summary.xpEarned}
+              delayMs={XP_BAR_DELAY_MS}
+              format={formatXpEarned}
+              variant="title"
+              tone="accent"
+              suffix={
+                <AppText variant="label" tone="accent">
+                  {' '}XP
+                </AppText>
+              }
+            />
             <View
               style={[
                 styles.pill,

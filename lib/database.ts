@@ -10,7 +10,9 @@ import { DEFAULT_REST_SECONDS, QUICK_WORKOUT_ID, QUICK_WORKOUT_NAME } from '@/co
 import { DEFAULT_THEME_ID, isThemeId, type ThemeId } from '@/constants/app-themes';
 import {
   applyAgentOpsInDb,
+  countActiveAgentChangesInDb,
   listAgentChangeLogInDb,
+  pruneUndoneAgentChangeSnapshotsInDb,
   runAgentProvenanceMigrations,
   undoAgentBatchInDb,
   undoAgentChangeInDb,
@@ -46,6 +48,7 @@ import type {
 } from '@/types/workout';
 
 const DB_NAME = 'apex.db';
+const CURRENT_SCHEMA_VERSION = 2;
 
 type SettingKey = 'theme_id' | 'weight_unit';
 
@@ -148,7 +151,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
 async function getDatabase(): Promise<SQLiteDatabase> {
   if (!databasePromise) {
     databasePromise = openDatabaseAsync(DB_NAME).then(async (db) => {
-      await db.execAsync('PRAGMA foreign_keys = ON;');
+      await db.execAsync(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA foreign_keys = ON;
+      `);
       return db;
     });
   }
@@ -212,8 +220,15 @@ async function normalizeWorkoutTemplateOrders(db: SQLiteDatabase): Promise<void>
   }
 }
 
-export async function initializeDatabase(): Promise<void> {
+export async function initializeDatabase(options?: { force?: boolean }): Promise<void> {
   const db = await getDatabase();
+
+  if (!options?.force) {
+    const versionRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version;');
+    if ((versionRow?.user_version ?? 0) >= CURRENT_SCHEMA_VERSION) {
+      return;
+    }
+  }
 
   await db.execAsync(`
     PRAGMA foreign_keys = ON;
@@ -286,6 +301,9 @@ export async function initializeDatabase(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_workout_sessions_workout_id_performed_at
       ON workout_sessions(workout_id, performed_at DESC);
 
+    CREATE INDEX IF NOT EXISTS idx_workout_sessions_performed_at
+      ON workout_sessions(performed_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_workout_session_sets_session_id_set_number
       ON workout_session_sets(session_id, set_number ASC);
 
@@ -315,6 +333,11 @@ export async function initializeDatabase(): Promise<void> {
       'ALTER TABLE workout_session_sets ADD COLUMN is_warmup INTEGER NOT NULL DEFAULT 0;'
     );
   }
+
+  await db.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_workout_session_sets_exercise_name
+      ON workout_session_sets(exercise_name, is_warmup);
+  `);
 
   const exerciseTableColumns = await db.getAllAsync<{ name: string }>(
     'PRAGMA table_info(workout_exercises);'
@@ -352,6 +375,8 @@ export async function initializeDatabase(): Promise<void> {
   await runGymLocationMigrations(db);
   await runAgentProvenanceMigrations(db);
   await normalizeWorkoutTemplateOrders(db);
+  await pruneUndoneAgentChangeSnapshotsInDb(db).catch(() => undefined);
+  await db.execAsync(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION};`);
 }
 
 function normalizeActiveWorkoutSession(value: unknown): ActiveWorkoutSession | null {
@@ -813,11 +838,36 @@ export async function listWorkouts(): Promise<Workout[]> {
   }));
 }
 
-export async function createWorkout(input: NewWorkoutInput): Promise<void> {
+async function insertBatchedRows(
+  db: SQLiteDatabase,
+  tableAndColumns: string,
+  columnCount: number,
+  rows: (string | number | null)[][]
+): Promise<void> {
+  if (rows.length === 0) {
+    return;
+  }
+
+  const maxRowsPerBatch = Math.max(1, Math.floor(900 / columnCount));
+  const rowPlaceholder = `(${Array.from({ length: columnCount }, () => '?').join(', ')})`;
+
+  for (let offset = 0; offset < rows.length; offset += maxRowsPerBatch) {
+    const chunk = rows.slice(offset, offset + maxRowsPerBatch);
+    const placeholders = chunk.map(() => rowPlaceholder).join(', ');
+    const params: (string | number | null)[] = [];
+    for (const row of chunk) {
+      params.push(...row);
+    }
+    await db.runAsync(`INSERT INTO ${tableAndColumns} VALUES ${placeholders};`, ...params);
+  }
+}
+
+export async function createWorkout(input: NewWorkoutInput): Promise<Workout> {
   const db = await getDatabase();
   const workoutId = createId('workout');
   const createdAt = Date.now();
-  const exerciseIds = input.exercises.map(() => createId('exercise'));
+  const trimmedName = input.name.trim();
+  const exerciseIds = input.exercises.map((exercise) => exercise.id?.trim() || createId('exercise'));
   const supersetPartnerIds = new Map<number, string>();
 
   input.exercises.forEach((exercise, index) => {
@@ -829,6 +879,8 @@ export async function createWorkout(input: NewWorkoutInput): Promise<void> {
     supersetPartnerIds.set(index + 1, exerciseIds[index] ?? '');
   });
 
+  let desiredOrder = 1;
+
   await db.withTransactionAsync(async () => {
     const { count } = (await db.getFirstAsync<{ count: number }>(
       'SELECT COUNT(*) as count FROM workouts WHERE archived_at IS NULL;'
@@ -836,10 +888,7 @@ export async function createWorkout(input: NewWorkoutInput): Promise<void> {
     const requestedOrder = Number.isFinite(input.templateOrder)
       ? Math.floor(input.templateOrder)
       : count + 1;
-    const desiredOrder = Math.min(
-      Math.max(1, requestedOrder),
-      count + 1
-    );
+    desiredOrder = Math.min(Math.max(1, requestedOrder), count + 1);
 
     await db.runAsync(
       'UPDATE workouts SET template_order = template_order + 1 WHERE template_order >= ? AND archived_at IS NULL;',
@@ -852,29 +901,28 @@ export async function createWorkout(input: NewWorkoutInput): Promise<void> {
         VALUES (?, ?, ?, ?, ?);
       `,
       workoutId,
-      input.name.trim(),
+      trimmedName,
       desiredOrder,
       createdAt,
       0
     );
 
-    for (const [index, exercise] of input.exercises.entries()) {
-      await db.runAsync(
-        `
-          INSERT INTO workout_exercises (
-            id,
-            workout_id,
-            name,
-            sets,
-            reps,
-            rest_seconds,
-            start_weight_kg,
-            overload_increment_kg,
-            sort_order,
-            superset_with_exercise_id
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        `,
+    await insertBatchedRows(
+      db,
+      `workout_exercises (
+        id,
+        workout_id,
+        name,
+        sets,
+        reps,
+        rest_seconds,
+        start_weight_kg,
+        overload_increment_kg,
+        sort_order,
+        superset_with_exercise_id
+      )`,
+      10,
+      input.exercises.map((exercise, index) => [
         exerciseIds[index],
         workoutId,
         exercise.name.trim(),
@@ -884,15 +932,75 @@ export async function createWorkout(input: NewWorkoutInput): Promise<void> {
         exercise.startWeightKg,
         exercise.overloadIncrementKg,
         index,
-        supersetPartnerIds.get(index) ?? null
-      );
-    }
+        supersetPartnerIds.get(index) ?? null,
+      ])
+    );
   });
+
+  return {
+    id: workoutId,
+    name: trimmedName,
+    templateOrder: desiredOrder,
+    createdAt,
+    weeksCompleted: 0,
+    archivedAt: null,
+    source: 'user',
+    agentName: null,
+    agentModifiedAt: null,
+    exercises: input.exercises.map((exercise, index) => ({
+      id: exerciseIds[index],
+      name: exercise.name.trim(),
+      sets: exercise.sets,
+      reps: exercise.reps,
+      restSeconds: exercise.restSeconds,
+      startWeightKg: exercise.startWeightKg,
+      overloadIncrementKg: exercise.overloadIncrementKg,
+      sortOrder: index,
+      supersetExerciseId: supersetPartnerIds.get(index) ?? null,
+      source: exercise.source ?? 'user',
+      agentName: exercise.agentName ?? null,
+      agentModifiedAt: exercise.agentModifiedAt ?? null,
+    })),
+    sessions: [],
+  };
 }
 
-export async function createWorkoutSession(input: NewWorkoutSessionInput): Promise<string> {
+export async function createWorkoutSession(input: NewWorkoutSessionInput): Promise<WorkoutSession> {
   const db = await getDatabase();
   const sessionId = createId('session');
+  const performedAt = input.performedAt ?? Date.now();
+  const durationMs =
+    typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs >= 0
+      ? Math.floor(input.durationMs)
+      : null;
+  const bodyweightKg = input.bodyweightKg ?? null;
+  const gymId = input.gymId ?? null;
+  const locationName = input.locationName?.trim() || null;
+  const latitude = normalizeCoordinate(input.latitude, -90, 90);
+  const longitude = normalizeCoordinate(input.longitude, -180, 180);
+
+  const createdSets: WorkoutSessionSet[] = input.sets.map((set) => ({
+    id: createId('session_set'),
+    workoutExerciseId: set.workoutExerciseId,
+    exerciseName: set.exerciseName,
+    setNumber: set.setNumber,
+    reps: set.reps,
+    weightKg: set.weightKg,
+    isWarmup: set.isWarmup === true,
+    source: set.source ?? 'user',
+    agentName: set.agentName ?? null,
+    agentModifiedAt: set.agentModifiedAt ?? null,
+  }));
+
+  const createdNotes: WorkoutSessionExerciseNote[] = (input.exerciseNotes ?? []).map((note) => ({
+    id: createId('session_note'),
+    workoutExerciseId: note.workoutExerciseId,
+    exerciseName: note.exerciseName,
+    note: note.note,
+    source: 'user',
+    agentName: null,
+    agentModifiedAt: null,
+  }));
 
   await db.withTransactionAsync(async () => {
     await db.runAsync(
@@ -912,68 +1020,98 @@ export async function createWorkoutSession(input: NewWorkoutSessionInput): Promi
       `,
       sessionId,
       input.workoutId,
-      input.performedAt ?? Date.now(),
-      input.durationMs ?? null,
-      input.bodyweightKg ?? null,
-      input.gymId ?? null,
-      input.locationName?.trim() || null,
-      normalizeCoordinate(input.latitude, -90, 90),
-      normalizeCoordinate(input.longitude, -180, 180)
+      performedAt,
+      durationMs,
+      bodyweightKg,
+      gymId,
+      locationName,
+      latitude,
+      longitude
     );
 
-    for (const set of input.sets) {
-      await db.runAsync(
-        `
-          INSERT INTO workout_session_sets (
-            id,
-            session_id,
-            workout_exercise_id,
-            exercise_name,
-            set_number,
-            reps,
-            weight_kg,
-            is_warmup
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-        `,
-        createId('session_set'),
+    await insertBatchedRows(
+      db,
+      `workout_session_sets (
+        id,
+        session_id,
+        workout_exercise_id,
+        exercise_name,
+        set_number,
+        reps,
+        weight_kg,
+        is_warmup
+      )`,
+      8,
+      createdSets.map((set) => [
+        set.id,
         sessionId,
         set.workoutExerciseId,
         set.exerciseName,
         set.setNumber,
         set.reps,
         set.weightKg,
-        set.isWarmup ? 1 : 0
-      );
-    }
+        set.isWarmup ? 1 : 0,
+      ])
+    );
 
-    for (const note of input.exerciseNotes ?? []) {
-      await db.runAsync(
-        `
-          INSERT INTO workout_session_exercise_notes (
-            id,
-            session_id,
-            workout_exercise_id,
-            exercise_name,
-            note
-          )
-          VALUES (?, ?, ?, ?, ?);
-        `,
-        createId('session_note'),
+    await insertBatchedRows(
+      db,
+      `workout_session_exercise_notes (
+        id,
+        session_id,
+        workout_exercise_id,
+        exercise_name,
+        note
+      )`,
+      5,
+      createdNotes.map((note) => [
+        note.id ?? createId('session_note'),
         sessionId,
         note.workoutExerciseId,
         note.exerciseName,
-        note.note
-      );
-    }
+        note.note,
+      ])
+    );
   });
 
-  return sessionId;
+  return {
+    id: sessionId,
+    workoutId: input.workoutId,
+    performedAt,
+    durationMs,
+    bodyweightKg,
+    gymId,
+    locationName,
+    latitude,
+    longitude,
+    source: 'user',
+    agentName: null,
+    agentModifiedAt: null,
+    sets: [...createdSets].sort((a, b) => a.setNumber - b.setNumber),
+    exerciseNotes: createdNotes,
+  };
 }
 
-export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
+export async function updateWorkout(input: UpdateWorkoutInput): Promise<{
+  id: string;
+  name: string;
+  templateOrder: number;
+  previousOrder: number;
+  exercises: WorkoutExercise[];
+}> {
   const db = await getDatabase();
-  const exerciseIds = input.exercises.map(() => createId('exercise'));
+  const trimmedName = input.name.trim();
+  const seenIds = new Set<string>();
+  const exerciseIds = input.exercises.map((exercise) => {
+    const candidate = exercise.id?.trim();
+    if (candidate && !seenIds.has(candidate)) {
+      seenIds.add(candidate);
+      return candidate;
+    }
+    const fresh = createId('exercise');
+    seenIds.add(fresh);
+    return fresh;
+  });
   const supersetPartnerIds = new Map<number, string>();
 
   input.exercises.forEach((exercise, index) => {
@@ -984,6 +1122,9 @@ export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
     supersetPartnerIds.set(index, exerciseIds[index + 1] ?? '');
     supersetPartnerIds.set(index + 1, exerciseIds[index] ?? '');
   });
+
+  let currentOrder = 1;
+  let desiredOrder = 1;
 
   await db.withTransactionAsync(async () => {
     const existingWorkout = await db.getFirstAsync<{ template_order: number }>(
@@ -998,14 +1139,11 @@ export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
     const { count } = (await db.getFirstAsync<{ count: number }>(
       'SELECT COUNT(*) as count FROM workouts WHERE archived_at IS NULL;'
     )) ?? { count: 0 };
-    const currentOrder = Math.max(1, Math.floor(existingWorkout.template_order));
+    currentOrder = Math.max(1, Math.floor(existingWorkout.template_order));
     const requestedOrder = Number.isFinite(input.templateOrder)
       ? Math.floor(input.templateOrder)
       : currentOrder;
-    const desiredOrder = Math.min(
-      Math.max(1, requestedOrder),
-      Math.max(1, count)
-    );
+    desiredOrder = Math.min(Math.max(1, requestedOrder), Math.max(1, count));
 
     if (desiredOrder < currentOrder) {
       await db.runAsync(
@@ -1037,33 +1175,32 @@ export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
         SET name = ?, template_order = ?
         WHERE id = ?;
       `,
-      input.name.trim(),
+      trimmedName,
       desiredOrder,
       input.id
     );
 
     await db.runAsync('DELETE FROM workout_exercises WHERE workout_id = ?;', input.id);
 
-    for (const [index, exercise] of input.exercises.entries()) {
-      await db.runAsync(
-        `
-          INSERT INTO workout_exercises (
-            id,
-            workout_id,
-            name,
-            sets,
-            reps,
-            rest_seconds,
-            start_weight_kg,
-            overload_increment_kg,
-            sort_order,
-            superset_with_exercise_id,
-            source,
-            agent_name,
-            agent_modified_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        `,
+    await insertBatchedRows(
+      db,
+      `workout_exercises (
+        id,
+        workout_id,
+        name,
+        sets,
+        reps,
+        rest_seconds,
+        start_weight_kg,
+        overload_increment_kg,
+        sort_order,
+        superset_with_exercise_id,
+        source,
+        agent_name,
+        agent_modified_at
+      )`,
+      13,
+      input.exercises.map((exercise, index) => [
         exerciseIds[index],
         input.id,
         exercise.name.trim(),
@@ -1076,14 +1213,69 @@ export async function updateWorkout(input: UpdateWorkoutInput): Promise<void> {
         supersetPartnerIds.get(index) ?? null,
         exercise.source ?? 'user',
         exercise.agentName ?? null,
-        exercise.agentModifiedAt ?? null
-      );
-    }
+        exercise.agentModifiedAt ?? null,
+      ])
+    );
   });
+
+  return {
+    id: input.id,
+    name: trimmedName,
+    templateOrder: desiredOrder,
+    previousOrder: currentOrder,
+    exercises: input.exercises.map((exercise, index) => ({
+      id: exerciseIds[index],
+      name: exercise.name.trim(),
+      sets: exercise.sets,
+      reps: exercise.reps,
+      restSeconds: exercise.restSeconds,
+      startWeightKg: exercise.startWeightKg,
+      overloadIncrementKg: exercise.overloadIncrementKg,
+      sortOrder: index,
+      supersetExerciseId: supersetPartnerIds.get(index) ?? null,
+      source: exercise.source ?? 'user',
+      agentName: exercise.agentName ?? null,
+      agentModifiedAt: exercise.agentModifiedAt ?? null,
+    })),
+  };
 }
 
-export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Promise<void> {
+export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Promise<{
+  sessionId: string;
+  workoutId: string;
+  performedAt: number;
+  durationMs: number | null;
+  bodyweightKg: number | null;
+  gymId: string | null;
+  locationName: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  sets: WorkoutSessionSet[];
+}> {
   const db = await getDatabase();
+  const durationMs =
+    typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs >= 0
+      ? Math.floor(input.durationMs)
+      : null;
+  const bodyweightKg = input.bodyweightKg ?? null;
+
+  const updatedSets: WorkoutSessionSet[] = input.sets.map((set) => ({
+    id: createId('session_set'),
+    workoutExerciseId: set.workoutExerciseId,
+    exerciseName: set.exerciseName,
+    setNumber: set.setNumber,
+    reps: set.reps,
+    weightKg: set.weightKg,
+    isWarmup: set.isWarmup === true,
+    source: set.source ?? 'user',
+    agentName: set.agentName ?? null,
+    agentModifiedAt: set.agentModifiedAt ?? null,
+  }));
+
+  let resolvedGymId: string | null = null;
+  let resolvedLocationName: string | null = null;
+  let resolvedLatitude: number | null = null;
+  let resolvedLongitude: number | null = null;
 
   await db.withTransactionAsync(async () => {
     const existing = await db.getFirstAsync<{
@@ -1095,16 +1287,16 @@ export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Pr
       'SELECT gym_id, location_name, latitude, longitude FROM workout_sessions WHERE id = ?;',
       input.sessionId
     );
-    const nextGymId = input.gymId !== undefined ? input.gymId : (existing?.gym_id ?? null);
-    const nextLocationName =
+    resolvedGymId = input.gymId !== undefined ? input.gymId : (existing?.gym_id ?? null);
+    resolvedLocationName =
       input.locationName !== undefined
         ? (input.locationName?.trim() || null)
         : (existing?.location_name ?? null);
-    const nextLatitude =
+    resolvedLatitude =
       input.latitude !== undefined
         ? normalizeCoordinate(input.latitude, -90, 90)
         : (existing?.latitude ?? null);
-    const nextLongitude =
+    resolvedLongitude =
       input.longitude !== undefined
         ? normalizeCoordinate(input.longitude, -180, 180)
         : (existing?.longitude ?? null);
@@ -1118,36 +1310,35 @@ export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Pr
       `,
       input.workoutId,
       input.performedAt,
-      input.durationMs ?? null,
-      input.bodyweightKg ?? null,
-      nextGymId,
-      nextLocationName,
-      nextLatitude,
-      nextLongitude,
+      durationMs,
+      bodyweightKg,
+      resolvedGymId,
+      resolvedLocationName,
+      resolvedLatitude,
+      resolvedLongitude,
       input.sessionId
     );
 
     await db.runAsync('DELETE FROM workout_session_sets WHERE session_id = ?;', input.sessionId);
 
-    for (const set of input.sets) {
-      await db.runAsync(
-        `
-          INSERT INTO workout_session_sets (
-            id,
-            session_id,
-            workout_exercise_id,
-            exercise_name,
-            set_number,
-            reps,
-            weight_kg,
-            is_warmup,
-            source,
-            agent_name,
-            agent_modified_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        `,
-        createId('session_set'),
+    await insertBatchedRows(
+      db,
+      `workout_session_sets (
+        id,
+        session_id,
+        workout_exercise_id,
+        exercise_name,
+        set_number,
+        reps,
+        weight_kg,
+        is_warmup,
+        source,
+        agent_name,
+        agent_modified_at
+      )`,
+      11,
+      updatedSets.map((set) => [
+        set.id,
         input.sessionId,
         set.workoutExerciseId,
         set.exerciseName,
@@ -1155,16 +1346,29 @@ export async function updateWorkoutSession(input: UpdateWorkoutSessionInput): Pr
         set.reps,
         set.weightKg,
         set.isWarmup ? 1 : 0,
-        set.source ?? 'user',
-        set.agentName ?? null,
-        set.agentModifiedAt ?? null
-      );
-    }
+        set.source,
+        set.agentName,
+        set.agentModifiedAt,
+      ])
+    );
   });
+
+  return {
+    sessionId: input.sessionId,
+    workoutId: input.workoutId,
+    performedAt: input.performedAt,
+    durationMs,
+    bodyweightKg,
+    gymId: resolvedGymId,
+    locationName: resolvedLocationName,
+    latitude: resolvedLatitude,
+    longitude: resolvedLongitude,
+    sets: [...updatedSets].sort((a, b) => a.setNumber - b.setNumber),
+  };
 }
 
 /** Creates the hidden workout that empty sessions are logged under, if it's missing. */
-export async function ensureQuickWorkout(): Promise<void> {
+export async function ensureQuickWorkout(): Promise<Workout> {
   const db = await getDatabase();
   const now = Date.now();
 
@@ -1178,6 +1382,20 @@ export async function ensureQuickWorkout(): Promise<void> {
     now,
     now
   );
+
+  return {
+    id: QUICK_WORKOUT_ID,
+    name: QUICK_WORKOUT_NAME,
+    templateOrder: 0,
+    createdAt: now,
+    weeksCompleted: 0,
+    archivedAt: now,
+    source: 'user',
+    agentName: null,
+    agentModifiedAt: null,
+    exercises: [],
+    sessions: [],
+  };
 }
 
 export async function advanceWorkoutWeek(workoutId: string): Promise<void> {
@@ -1193,7 +1411,7 @@ export async function advanceWorkoutWeek(workoutId: string): Promise<void> {
   );
 }
 
-export async function archiveWorkout(workoutId: string): Promise<void> {
+export async function archiveWorkout(workoutId: string): Promise<number> {
   const db = await getDatabase();
   const archivedAt = Date.now();
 
@@ -1209,10 +1427,13 @@ export async function archiveWorkout(workoutId: string): Promise<void> {
     );
     await normalizeWorkoutTemplateOrders(db);
   });
+
+  return archivedAt;
 }
 
-export async function restoreWorkout(workoutId: string): Promise<void> {
+export async function restoreWorkout(workoutId: string): Promise<number> {
   const db = await getDatabase();
+  let nextOrder = 1;
 
   await db.withTransactionAsync(async () => {
     const { maxOrder } = (await db.getFirstAsync<{ maxOrder: number | null }>(
@@ -1222,7 +1443,7 @@ export async function restoreWorkout(workoutId: string): Promise<void> {
         WHERE archived_at IS NULL;
       `
     )) ?? { maxOrder: null };
-    const nextOrder = (maxOrder ?? 0) + 1;
+    nextOrder = (maxOrder ?? 0) + 1;
 
     await db.runAsync(
       `
@@ -1234,6 +1455,8 @@ export async function restoreWorkout(workoutId: string): Promise<void> {
       workoutId
     );
   });
+
+  return nextOrder;
 }
 
 /** @deprecated Use archiveWorkout instead. */
@@ -1265,6 +1488,8 @@ export async function exportDatabaseBackup(): Promise<string | null> {
 
 export async function exportDatabaseBackupBytes(): Promise<Uint8Array> {
   const db = await getDatabase();
+  // Ensure WAL frames are checkpointed before serializing the main DB bytes.
+  await db.execAsync('PRAGMA wal_checkpoint(PASSIVE);').catch(() => undefined);
   return db.serializeAsync();
 }
 
@@ -1344,9 +1569,17 @@ export async function applyAgentOps(ops: AgentOp[]): Promise<{
   return applyAgentOpsInDb(db, ops);
 }
 
-export async function listAgentChangeLogs(limit = 100): Promise<AgentChangeLogEntry[]> {
+export async function listAgentChangeLogs(
+  limit = 100,
+  includeSnapshots = false
+): Promise<AgentChangeLogEntry[]> {
   const db = await getDatabase();
-  return listAgentChangeLogInDb(db, limit);
+  return listAgentChangeLogInDb(db, limit, includeSnapshots);
+}
+
+export async function countActiveAgentChanges(): Promise<number> {
+  const db = await getDatabase();
+  return countActiveAgentChangesInDb(db);
 }
 
 export async function undoAgentChange(changeLogId: string): Promise<boolean> {

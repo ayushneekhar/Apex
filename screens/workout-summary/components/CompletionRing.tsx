@@ -1,5 +1,5 @@
 import { BlurMask, Canvas, Path, Skia, SweepGradient, vec } from '@shopify/react-native-skia';
-import { useEffect, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, type ReactNode } from 'react';
 import { View } from 'react-native';
 import {
   Easing,
@@ -17,7 +17,7 @@ const STROKE = 12;
 const GLOW_PAD = 16;
 
 /** Neon arc that sweeps to `progress` (0–1) with whatever sits in the middle. */
-export function CompletionRing({
+export const CompletionRing = memo(function CompletionRing({
   theme,
   progress,
   size,
@@ -42,11 +42,20 @@ export function CompletionRing({
   const center = canvasSize / 2;
   const radius = size / 2 - STROKE / 2;
 
-  const arc = Skia.Path.Make();
-  arc.addCircle(center, center, radius);
-  // Start the sweep at 12 o'clock.
-  arc.transform(
-    Skia.Matrix().translate(center, center).rotate(-Math.PI / 2).translate(-center, -center)
+  const arc = useMemo(() => {
+    const path = Skia.Path.Make();
+    path.addCircle(center, center, radius);
+    // Start the sweep at 12 o'clock.
+    path.transform(
+      Skia.Matrix().translate(center, center).rotate(-Math.PI / 2).translate(-center, -center)
+    );
+    return path;
+  }, [center, radius]);
+
+  const sweepCenter = useMemo(() => vec(center, center), [center]);
+  const sweepColors = useMemo(
+    () => [accentSecondary, accent, accentStrong, accentSecondary],
+    [accent, accentSecondary, accentStrong]
   );
 
   return (
@@ -70,13 +79,10 @@ export function CompletionRing({
           <BlurMask blur={10} style="normal" />
         </Path>
         <Path path={arc} style="stroke" strokeWidth={STROKE} strokeCap="round" end={end}>
-          <SweepGradient
-            c={vec(center, center)}
-            colors={[accentSecondary, accent, accentStrong, accentSecondary]}
-          />
+          <SweepGradient c={sweepCenter} colors={sweepColors} />
         </Path>
       </Canvas>
       {children}
     </View>
   );
-}
+});

@@ -13,7 +13,12 @@ export const styles = StyleSheet.create({
   },
   content: {
     paddingHorizontal: layout.screenHorizontalInset,
+  },
+  listHeader: {
     gap: spacing.xxl,
+  },
+  listHeaderWithItems: {
+    marginBottom: spacing.xxl,
   },
   header: {
     gap: spacing.xxs,
@@ -123,8 +128,15 @@ export const styles = StyleSheet.create({
   section: {
     gap: spacing.sm,
   },
+  sectionHeaderSpacer: {
+    marginTop: spacing.lg,
+  },
   sectionLabel: {
     paddingHorizontal: spacing.xxs,
+    marginBottom: spacing.sm,
+  },
+  sessionRowItem: {
+    marginBottom: spacing.sm,
   },
   sessionRow: {
     borderWidth: border.thin,

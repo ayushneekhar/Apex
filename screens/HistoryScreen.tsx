@@ -1,8 +1,9 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { memo, useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AgentBadge, SourceFilterBar } from '@/components/ui/agent-badge';
@@ -67,6 +68,10 @@ type SessionSection = {
   label: string;
   rows: SessionRowData[];
 };
+
+type HistoryListItem =
+  | { kind: 'header'; key: string; label: string; isFirst: boolean }
+  | { kind: 'session'; key: string; row: SessionRowData };
 
 type CalendarCell = CalendarHeatCell & {
   dateKey: string;
@@ -364,7 +369,17 @@ export default function HistoryScreen() {
     [allRows, sourceFilter]
   );
 
-  const [nowTimestamp] = useState(() => Date.now());
+  const [nowTimestamp, setNowTimestamp] = useState(() => Date.now());
+  useFocusEffect(
+    useCallback(() => {
+      setNowTimestamp((previous) => {
+        const now = Date.now();
+        return toLocalDateKey(now) !== toLocalDateKey(previous) || now - previous > 60_000
+          ? now
+          : previous;
+      });
+    }, [])
+  );
   const todayKey = toLocalDateKey(nowTimestamp);
   const dayIntensities = useMemo(() => getDayIntensities(rows), [rows]);
   const weekRuns = useMemo(
@@ -383,7 +398,7 @@ export default function HistoryScreen() {
     [currentMonthKey, rows]
   );
 
-  const sections = useMemo<SessionSection[]>(() => {
+  const listItems = useMemo<HistoryListItem[]>(() => {
     const visibleRows = selectedDayKey
       ? rows.filter((row) => row.dayKey === selectedDayKey)
       : rows;
@@ -404,7 +419,26 @@ export default function HistoryScreen() {
       });
     });
 
-    return grouped;
+    const items: HistoryListItem[] = [];
+    grouped.forEach((section, sectionIndex) => {
+      if (!selectedDayKey) {
+        items.push({
+          kind: 'header',
+          key: `header-${section.key}`,
+          label: section.label,
+          isFirst: sectionIndex === 0,
+        });
+      }
+      section.rows.forEach((row) => {
+        items.push({
+          kind: 'session',
+          key: row.sessionId,
+          row,
+        });
+      });
+    });
+
+    return items;
   }, [rows, selectedDayKey]);
 
   const openSession = useCallback(
@@ -414,270 +448,290 @@ export default function HistoryScreen() {
     [navigation]
   );
 
-  const shiftMonth = (delta: number) => {
+  const shiftMonth = useCallback((delta: number) => {
     setCalendarMonthStartTimestamp((current) => shiftCalendarMonth(current, delta));
-  };
+  }, []);
 
   const selectedDayLabel = selectedDayKey
     ? selectedDayFormatter.format(fromLocalDateKey(selectedDayKey))
     : null;
 
+  const renderItem = useCallback(
+    ({ item }: ListRenderItemInfo<HistoryListItem>) => {
+      if (item.kind === 'header') {
+        return (
+          <AppText
+            variant="micro"
+            tone="muted"
+            style={[styles.sectionLabel, !item.isFirst && styles.sectionHeaderSpacer]}
+          >
+            {item.label}
+          </AppText>
+        );
+      }
+
+      return (
+        <View style={styles.sessionRowItem}>
+          <SessionRow row={item.row} theme={theme} onOpen={openSession} />
+        </View>
+      );
+    },
+    [openSession, theme]
+  );
+
+  const keyExtractor = useCallback((item: HistoryListItem) => item.key, []);
+  const getItemType = useCallback((item: HistoryListItem) => item.kind, []);
+
+  const listHeader = (
+    <View style={[styles.listHeader, listItems.length > 0 && styles.listHeaderWithItems]}>
+      <View style={styles.header}>
+        <AppText variant="title">History</AppText>
+        <AppText tone="muted">Tap a session to review or edit it.</AppText>
+      </View>
+
+      {allRows.length > 0 ? (
+        <SourceFilterBar
+          theme={theme}
+          value={sourceFilter}
+          onChange={(next) => {
+            setSourceFilter(next);
+            setSelectedDayKey(null);
+          }}
+          agentCount={agentSessionCount}
+        />
+      ) : null}
+
+      <View
+        style={[
+          styles.statStrip,
+          { borderColor: theme.palette.border, backgroundColor: theme.palette.panel },
+        ]}
+      >
+        <View style={styles.statCell}>
+          <AppText variant="heading">{rows.length}</AppText>
+          <AppText variant="micro" tone="muted">
+            Sessions
+          </AppText>
+        </View>
+        <View style={[styles.statDivider, { backgroundColor: theme.palette.border }]} />
+        <View style={styles.statCell}>
+          <AppText variant="heading">{sessionsThisMonth}</AppText>
+          <AppText variant="micro" tone="muted">
+            This month
+          </AppText>
+        </View>
+        <View style={[styles.statDivider, { backgroundColor: theme.palette.border }]} />
+        <View style={styles.statCell}>
+          <AppText variant="heading" tone={weekStreak > 0 ? 'accent' : 'primary'}>
+            {weekStreak}
+          </AppText>
+          <AppText variant="micro" tone="muted">
+            Week streak
+          </AppText>
+        </View>
+      </View>
+
+      <View
+        style={[
+          styles.calendarCard,
+          { borderColor: theme.palette.border, backgroundColor: theme.palette.panel },
+        ]}
+      >
+        <View style={styles.calendarHeader}>
+          <AppText variant="label" style={styles.calendarMonthLabel}>
+            {calendarMonthFormatter.format(new Date(calendarMonthStartTimestamp))}
+          </AppText>
+          <Pressable
+            onPress={() => shiftMonth(-1)}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.calendarNavButton,
+              {
+                backgroundColor: theme.palette.panelSoft,
+                opacity: pressed ? opacity.pressedSoft : 1,
+              },
+            ]}
+          >
+            <Ionicons name="chevron-back" size={16} color={theme.palette.textPrimary} />
+          </Pressable>
+          <Pressable
+            onPress={() => shiftMonth(1)}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.calendarNavButton,
+              {
+                backgroundColor: theme.palette.panelSoft,
+                opacity: pressed ? opacity.pressedSoft : 1,
+              },
+            ]}
+          >
+            <Ionicons name="chevron-forward" size={16} color={theme.palette.textPrimary} />
+          </Pressable>
+        </View>
+
+        <View style={styles.calendarRow}>
+          {WEEKDAY_LABELS.map((weekday, index) => (
+            <View key={`${weekday}-${index}`} style={styles.calendarCell}>
+              <AppText variant="micro" tone="muted">
+                {weekday}
+              </AppText>
+            </View>
+          ))}
+        </View>
+
+        <View
+          style={styles.calendarGrid}
+          onLayout={(event) => setCalendarGridWidth(event.nativeEvent.layout.width)}
+        >
+          <CalendarHeatLayer
+            weeks={calendarWeeks}
+            width={calendarGridWidth}
+            rowHeight={CALENDAR_DAY_SIZE}
+            rowGap={spacing.xs}
+            dayRadius={CALENDAR_DAY_SIZE / 2 - CALENDAR_DAY_BORDER_WIDTH}
+            theme={theme}
+            animationKey={calendarMonthStartTimestamp}
+          />
+          {calendarWeeks.map((week) => (
+            <View key={week[0].key} style={styles.calendarRow}>
+              {week.map((cell) => {
+                if (!cell.inCurrentMonth) {
+                  return <View key={cell.key} style={styles.calendarCell} />;
+                }
+
+                const isSelected = cell.dateKey === selectedDayKey;
+
+                return (
+                  <View key={cell.key} style={styles.calendarCell}>
+                    <Pressable
+                      disabled={!cell.isWorkoutDay}
+                      onPress={() => {
+                        setSelectedDayKey((current) =>
+                          current === cell.dateKey ? null : cell.dateKey
+                        );
+                      }}
+                      style={[
+                        styles.calendarDay,
+                        {
+                          borderColor: isSelected
+                            ? theme.palette.textPrimary
+                            : cell.isToday
+                              ? theme.palette.accent
+                              : 'transparent',
+                        },
+                      ]}
+                    >
+                      <AppText
+                        tone={
+                          cell.isWorkoutDay
+                            ? heatFillNeedsInverseText(cell.intensity)
+                              ? 'inverse'
+                              : 'primary'
+                            : 'muted'
+                        }
+                        style={[
+                          styles.calendarDayLabel,
+                          (cell.isWorkoutDay || cell.isToday) && styles.calendarDayLabelStrong,
+                        ]}
+                      >
+                        {cell.dayNumber}
+                      </AppText>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          ))}
+        </View>
+
+        {rows.length > 0 ? (
+          <View style={styles.calendarLegend}>
+            <View style={styles.calendarLegendItem}>
+              <AppText variant="micro" tone="muted">
+                Light
+              </AppText>
+              {HEAT_LEGEND_STEPS.map((intensity) => (
+                <View
+                  key={intensity}
+                  style={[
+                    styles.calendarLegendSwatch,
+                    {
+                      backgroundColor: theme.palette.accent,
+                      opacity: getHeatFillAlpha(intensity),
+                    },
+                  ]}
+                />
+              ))}
+              <AppText variant="micro" tone="muted">
+                Heavy
+              </AppText>
+            </View>
+          </View>
+        ) : null}
+      </View>
+
+      {selectedDayLabel ? (
+        <View style={styles.filterRow}>
+          <AppText variant="label" style={styles.filterLabel}>
+            {selectedDayLabel}
+          </AppText>
+          <Pressable
+            onPress={() => setSelectedDayKey(null)}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.filterClear,
+              {
+                borderColor: theme.palette.border,
+                opacity: pressed ? opacity.pressedSoft : 1,
+              },
+            ]}
+          >
+            <AppText variant="micro" tone="muted">
+              Show all
+            </AppText>
+            <Ionicons name="close" size={12} color={theme.palette.textMuted} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {rows.length === 0 ? (
+        <View
+          style={[
+            styles.emptyCard,
+            { borderColor: theme.palette.border, backgroundColor: theme.palette.panel },
+          ]}
+        >
+          <Ionicons name="calendar-clear-outline" size={28} color={theme.palette.textMuted} />
+          <AppText variant="label">No sessions yet</AppText>
+          <AppText tone="muted" style={styles.emptyText}>
+            Finish a workout from the Workouts tab and it will show up here.
+          </AppText>
+        </View>
+      ) : null}
+    </View>
+  );
+
   return (
     <View style={[styles.screen, { backgroundColor: theme.palette.background }]}>
       <NeonGridBackground />
 
-      <ScrollView
+      <FlashList
+        data={listItems}
+        renderItem={renderItem}
+        keyExtractor={keyExtractor}
+        getItemType={getItemType}
+        ListHeaderComponent={listHeader}
         keyboardShouldPersistTaps="handled"
         bounces={false}
         alwaysBounceVertical={false}
         overScrollMode="never"
-        contentContainerStyle={[
-          styles.content,
-          {
-            paddingTop: insets.top + layout.screenTopInset,
-            paddingBottom: insets.bottom + layout.screenBottomInset,
-          },
-        ]}
+        contentContainerStyle={{
+          paddingHorizontal: layout.screenHorizontalInset,
+          paddingTop: insets.top + layout.screenTopInset,
+          paddingBottom: insets.bottom + layout.screenBottomInset,
+        }}
         showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.header}>
-          <AppText variant="title">History</AppText>
-          <AppText tone="muted">Tap a session to review or edit it.</AppText>
-        </View>
-
-        {allRows.length > 0 ? (
-          <SourceFilterBar
-            theme={theme}
-            value={sourceFilter}
-            onChange={(next) => {
-              setSourceFilter(next);
-              setSelectedDayKey(null);
-            }}
-            agentCount={agentSessionCount}
-          />
-        ) : null}
-
-        <View
-          style={[
-            styles.statStrip,
-            { borderColor: theme.palette.border, backgroundColor: theme.palette.panel },
-          ]}
-        >
-          <View style={styles.statCell}>
-            <AppText variant="heading">{rows.length}</AppText>
-            <AppText variant="micro" tone="muted">
-              Sessions
-            </AppText>
-          </View>
-          <View style={[styles.statDivider, { backgroundColor: theme.palette.border }]} />
-          <View style={styles.statCell}>
-            <AppText variant="heading">{sessionsThisMonth}</AppText>
-            <AppText variant="micro" tone="muted">
-              This month
-            </AppText>
-          </View>
-          <View style={[styles.statDivider, { backgroundColor: theme.palette.border }]} />
-          <View style={styles.statCell}>
-            <AppText variant="heading" tone={weekStreak > 0 ? 'accent' : 'primary'}>
-              {weekStreak}
-            </AppText>
-            <AppText variant="micro" tone="muted">
-              Week streak
-            </AppText>
-          </View>
-        </View>
-
-        <View
-          style={[
-            styles.calendarCard,
-            { borderColor: theme.palette.border, backgroundColor: theme.palette.panel },
-          ]}
-        >
-          <View style={styles.calendarHeader}>
-            <AppText variant="label" style={styles.calendarMonthLabel}>
-              {calendarMonthFormatter.format(new Date(calendarMonthStartTimestamp))}
-            </AppText>
-            <Pressable
-              onPress={() => shiftMonth(-1)}
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.calendarNavButton,
-                {
-                  backgroundColor: theme.palette.panelSoft,
-                  opacity: pressed ? opacity.pressedSoft : 1,
-                },
-              ]}
-            >
-              <Ionicons name="chevron-back" size={16} color={theme.palette.textPrimary} />
-            </Pressable>
-            <Pressable
-              onPress={() => shiftMonth(1)}
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.calendarNavButton,
-                {
-                  backgroundColor: theme.palette.panelSoft,
-                  opacity: pressed ? opacity.pressedSoft : 1,
-                },
-              ]}
-            >
-              <Ionicons name="chevron-forward" size={16} color={theme.palette.textPrimary} />
-            </Pressable>
-          </View>
-
-          <View style={styles.calendarRow}>
-            {WEEKDAY_LABELS.map((weekday, index) => (
-              <View key={`${weekday}-${index}`} style={styles.calendarCell}>
-                <AppText variant="micro" tone="muted">
-                  {weekday}
-                </AppText>
-              </View>
-            ))}
-          </View>
-
-          <View
-            style={styles.calendarGrid}
-            onLayout={(event) => setCalendarGridWidth(event.nativeEvent.layout.width)}
-          >
-            <CalendarHeatLayer
-              weeks={calendarWeeks}
-              width={calendarGridWidth}
-              rowHeight={CALENDAR_DAY_SIZE}
-              rowGap={spacing.xs}
-              dayRadius={CALENDAR_DAY_SIZE / 2 - CALENDAR_DAY_BORDER_WIDTH}
-              theme={theme}
-              animationKey={calendarMonthStartTimestamp}
-            />
-            {calendarWeeks.map((week) => (
-              <View key={week[0].key} style={styles.calendarRow}>
-                {week.map((cell) => {
-                  if (!cell.inCurrentMonth) {
-                    return <View key={cell.key} style={styles.calendarCell} />;
-                  }
-
-                  const isSelected = cell.dateKey === selectedDayKey;
-
-                  return (
-                    <View key={cell.key} style={styles.calendarCell}>
-                      <Pressable
-                        disabled={!cell.isWorkoutDay}
-                        onPress={() => {
-                          setSelectedDayKey((current) =>
-                            current === cell.dateKey ? null : cell.dateKey
-                          );
-                        }}
-                        style={[
-                          styles.calendarDay,
-                          {
-                            borderColor: isSelected
-                              ? theme.palette.textPrimary
-                              : cell.isToday
-                                ? theme.palette.accent
-                                : 'transparent',
-                          },
-                        ]}
-                      >
-                        <AppText
-                          tone={
-                            cell.isWorkoutDay
-                              ? heatFillNeedsInverseText(cell.intensity)
-                                ? 'inverse'
-                                : 'primary'
-                              : 'muted'
-                          }
-                          style={[
-                            styles.calendarDayLabel,
-                            (cell.isWorkoutDay || cell.isToday) && styles.calendarDayLabelStrong,
-                          ]}
-                        >
-                          {cell.dayNumber}
-                        </AppText>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-              </View>
-            ))}
-          </View>
-
-          {rows.length > 0 ? (
-            <View style={styles.calendarLegend}>
-              <View style={styles.calendarLegendItem}>
-                <AppText variant="micro" tone="muted">
-                  Light
-                </AppText>
-                {HEAT_LEGEND_STEPS.map((intensity) => (
-                  <View
-                    key={intensity}
-                    style={[
-                      styles.calendarLegendSwatch,
-                      {
-                        backgroundColor: theme.palette.accent,
-                        opacity: getHeatFillAlpha(intensity),
-                      },
-                    ]}
-                  />
-                ))}
-                <AppText variant="micro" tone="muted">
-                  Heavy
-                </AppText>
-              </View>
-            </View>
-          ) : null}
-        </View>
-
-        {selectedDayLabel ? (
-          <View style={styles.filterRow}>
-            <AppText variant="label" style={styles.filterLabel}>
-              {selectedDayLabel}
-            </AppText>
-            <Pressable
-              onPress={() => setSelectedDayKey(null)}
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.filterClear,
-                {
-                  borderColor: theme.palette.border,
-                  opacity: pressed ? opacity.pressedSoft : 1,
-                },
-              ]}
-            >
-              <AppText variant="micro" tone="muted">
-                Show all
-              </AppText>
-              <Ionicons name="close" size={12} color={theme.palette.textMuted} />
-            </Pressable>
-          </View>
-        ) : null}
-
-        {rows.length === 0 ? (
-          <View
-            style={[
-              styles.emptyCard,
-              { borderColor: theme.palette.border, backgroundColor: theme.palette.panel },
-            ]}
-          >
-            <Ionicons name="calendar-clear-outline" size={28} color={theme.palette.textMuted} />
-            <AppText variant="label">No sessions yet</AppText>
-            <AppText tone="muted" style={styles.emptyText}>
-              Finish a workout from the Workouts tab and it will show up here.
-            </AppText>
-          </View>
-        ) : null}
-
-        {sections.map((section) => (
-          <View key={section.key} style={styles.section}>
-            {selectedDayKey ? null : (
-              <AppText variant="micro" tone="muted" style={styles.sectionLabel}>
-                {section.label}
-              </AppText>
-            )}
-            {section.rows.map((row) => (
-              <SessionRow key={row.sessionId} row={row} theme={theme} onOpen={openSession} />
-            ))}
-          </View>
-        ))}
-      </ScrollView>
+      />
     </View>
   );
 }

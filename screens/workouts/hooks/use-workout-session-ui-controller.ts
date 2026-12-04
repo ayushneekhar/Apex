@@ -15,7 +15,7 @@ import {
 import type { ActiveWorkoutSession } from "@/types/workout";
 
 import { SESSION_HEADER_COMPACT_AFTER_MS } from "../constants";
-import { getElapsedMs, groupActiveSetsByExercise } from "../utils";
+import { groupActiveSetsByExercise } from "../utils";
 
 const { spacing } = designTokens;
 
@@ -46,12 +46,16 @@ export function useWorkoutSessionUiController({
   const [bodyweightInput, setBodyweightInput] = useState("");
   const [bodyweightError, setBodyweightError] = useState<string | null>(null);
   const [isSessionScreenOpen, setIsSessionScreenOpen] = useState(false);
-  const [now, setNow] = useState(Date.now());
+  const [compactedForStartedAt, setCompactedForStartedAt] = useState<number | null>(null);
 
   const sessionHeaderCompactProgress = useSharedValue(0);
 
   const activeWorkoutId = activeSession?.workoutId ?? null;
   const activeBodyweightKg = activeSession?.bodyweightKg ?? null;
+  const sessionStartedAt = activeSession?.startedAt ?? null;
+  const sessionTotalPausedMs = activeSession?.totalPausedMs ?? 0;
+  const sessionIsPaused = activeSession?.isPaused ?? false;
+  const sessionPauseStartedAt = activeSession?.pauseStartedAt ?? null;
 
   const groupedActiveSets = useMemo(
     () => {
@@ -117,17 +121,6 @@ export function useWorkoutSessionUiController({
     [activeSession?.sets]
   );
 
-  const sessionElapsed = useMemo(() => {
-    if (!activeSession) {
-      return 0;
-    }
-
-    return getElapsedMs(activeSession, now);
-  }, [activeSession, now]);
-
-  const shouldCompactSessionHeader =
-    sessionElapsed >= SESSION_HEADER_COMPACT_AFTER_MS;
-
   const sessionHeaderAnimatedStyle = useAnimatedStyle(() => {
     const compactProgress = sessionHeaderCompactProgress.value;
 
@@ -148,26 +141,45 @@ export function useWorkoutSessionUiController({
     };
   });
 
+  const shouldCompactSessionHeader =
+    isSessionScreenOpen &&
+    sessionStartedAt !== null &&
+    compactedForStartedAt === sessionStartedAt;
+
+  // One-shot timeout to compact the session header after SESSION_HEADER_COMPACT_AFTER_MS,
+  // avoiding a 1Hz state tick in the parent screen controller.
   useEffect(() => {
-    if (!isSessionScreenOpen || !activeSession) {
+    if (!isSessionScreenOpen || sessionStartedAt === null) {
       return;
     }
 
-    setNow(Date.now());
-    const intervalId = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
+    const pausedDelta =
+      sessionIsPaused && sessionPauseStartedAt !== null
+        ? Date.now() - sessionPauseStartedAt
+        : 0;
+    const elapsedMs = Math.max(
+      0,
+      Date.now() - sessionStartedAt - sessionTotalPausedMs - pausedDelta
+    );
+    const remainingMs = Math.max(0, SESSION_HEADER_COMPACT_AFTER_MS - elapsedMs);
+    if (sessionIsPaused && remainingMs > 0) {
+      return;
+    }
+
+    const timeoutId = setTimeout(() => {
+      setCompactedForStartedAt(sessionStartedAt);
+    }, remainingMs);
 
     return () => {
-      clearInterval(intervalId);
+      clearTimeout(timeoutId);
     };
-  }, [isSessionScreenOpen, activeSession]);
-
-  useEffect(() => {
-    if (!activeSession) {
-      setIsSessionScreenOpen(false);
-    }
-  }, [activeSession]);
+  }, [
+    isSessionScreenOpen,
+    sessionIsPaused,
+    sessionPauseStartedAt,
+    sessionStartedAt,
+    sessionTotalPausedMs,
+  ]);
 
   useEffect(() => {
     sessionHeaderCompactProgress.value = withTiming(
@@ -178,6 +190,12 @@ export function useWorkoutSessionUiController({
       }
     );
   }, [sessionHeaderCompactProgress, shouldCompactSessionHeader]);
+
+  useEffect(() => {
+    if (!activeSession) {
+      setIsSessionScreenOpen(false);
+    }
+  }, [activeSession]);
 
   useEffect(() => {
     if (!activeWorkoutId) {
@@ -302,12 +320,10 @@ export function useWorkoutSessionUiController({
     isSessionScreenOpen,
     openSessionScreen,
     closeSessionScreen,
-    now,
 
     groupedActiveSets,
     completedSetCount,
     totalSessionVolumeKg,
-    sessionElapsed,
     shouldCompactSessionHeader,
     sessionHeaderAnimatedStyle,
     sessionHeaderDetailsAnimatedStyle,

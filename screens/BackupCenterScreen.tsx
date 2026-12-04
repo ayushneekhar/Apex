@@ -11,6 +11,7 @@ import {
   connectGoogleDrive,
   disconnectGoogleDrive,
   downloadGoogleDriveBackupBytes,
+  ensureGoogleDriveAuthSessionCompleted,
   isGoogleDriveConfigured,
   isGoogleDriveConnected,
   listGoogleDriveBackups,
@@ -143,6 +144,7 @@ export default function BackupCenterScreen({ onBack }: BackupCenterScreenProps) 
   );
 
   useEffect(() => {
+    ensureGoogleDriveAuthSessionCompleted();
     void refreshGoogleDriveState({ silent: true });
   }, [refreshGoogleDriveState]);
 

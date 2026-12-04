@@ -45,6 +45,7 @@ const RECENTER_SPRING = { damping: 18, stiffness: 90 };
 
 type NeonGridBackgroundProps = {
   lineGap?: number;
+  paused?: boolean;
 };
 
 function useAppIsActive() {
@@ -101,7 +102,10 @@ function TiltSensor({ tiltX, tiltY }: { tiltX: SharedValue<number>; tiltY: Share
   return null;
 }
 
-export function NeonGridBackground({ lineGap = NEON_GRID_DEFAULT_LINE_GAP }: NeonGridBackgroundProps) {
+export function NeonGridBackground({
+  lineGap = NEON_GRID_DEFAULT_LINE_GAP,
+  paused = false,
+}: NeonGridBackgroundProps) {
   const theme = useAppTheme();
   const { width, height } = useWindowDimensions();
   const { border } = designTokens;
@@ -110,7 +114,7 @@ export function NeonGridBackground({ lineGap = NEON_GRID_DEFAULT_LINE_GAP }: Neo
   const isFocused = useIsFocused();
   const appIsActive = useAppIsActive();
   const reduceMotion = useReducedMotion();
-  const parallaxEnabled = isFocused && appIsActive && !reduceMotion;
+  const parallaxEnabled = isFocused && appIsActive && !reduceMotion && !paused;
 
   const tiltX = useSharedValue(0);
   const tiltY = useSharedValue(0);

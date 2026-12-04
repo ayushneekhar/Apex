@@ -14,6 +14,7 @@ import { styles } from './SetRepMeter.styles';
 
 const FILL_EASING = Easing.bezier(0.2, 0, 0, 1);
 const FILL_DURATION_MS = 280;
+const SCRUB_FILL_DURATION_MS = 60;
 
 type SetRepMeterProps = {
   theme: AppTheme;
@@ -23,6 +24,8 @@ type SetRepMeterProps = {
   targetReps: number;
   /** Omit to hide the "Prev" line entirely (warm-ups have no history to show). */
   previousReps?: number | null;
+  /** Faster fill transition during live rep scrubbing. */
+  fastTransition?: boolean;
 };
 
 function getFillFraction(actualReps: number, targetReps: number): number {
@@ -68,11 +71,11 @@ function SetRepMeterLabels({
 }
 
 /**
- * Vertical rep progress meter. The accent fill rises from the bottom in
- * proportion to actual/target reps, and an inverse-colored copy of the labels
- * is clipped to the fill so text reads correctly on either side of the edge.
+ * Vertical rep progress meter. Uses GPU-composited translateY (never layout height)
+ * so the accent fill rises from the bottom and counter-translates the inverse
+ * labels at 120fps without triggering Yoga layout passes.
  */
-export function SetRepMeter({ theme, ...labelProps }: SetRepMeterProps) {
+export function SetRepMeter({ theme, fastTransition = false, ...labelProps }: SetRepMeterProps) {
   // Kept as a shared value (not React state) so the fill worklet re-runs when
   // layout settles; a JS closure value could leave the fill stuck at 0.
   const meterHeight = useSharedValue(0);
@@ -81,18 +84,26 @@ export function SetRepMeter({ theme, ...labelProps }: SetRepMeterProps) {
 
   useEffect(() => {
     progress.value = withTiming(fraction, {
-      duration: FILL_DURATION_MS,
+      duration: fastTransition ? SCRUB_FILL_DURATION_MS : FILL_DURATION_MS,
       easing: FILL_EASING,
     });
-  }, [fraction, progress]);
+  }, [fastTransition, fraction, progress]);
 
-  const fillStyle = useAnimatedStyle(() => ({
-    height: progress.value * meterHeight.value,
-  }));
+  const fillStyle = useAnimatedStyle(() => {
+    const h = meterHeight.value;
+    const offset = (1 - progress.value) * h;
+    return {
+      opacity: h > 0 && progress.value > 0 ? 1 : 0,
+      transform: [{ translateY: offset }],
+    };
+  });
 
-  const inverseLabelsStyle = useAnimatedStyle(() => ({
-    height: meterHeight.value,
-  }));
+  const inverseLabelsStyle = useAnimatedStyle(() => {
+    const offset = -(1 - progress.value) * meterHeight.value;
+    return {
+      transform: [{ translateY: offset }],
+    };
+  });
 
   return (
     <View

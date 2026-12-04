@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import Animated, {
   Easing,
@@ -63,11 +63,18 @@ function ConfettiPiece({
   );
 }
 
-/** One-shot burst from a point near the top of the screen. */
-export function ConfettiBurst({ colors, originY }: { colors: string[]; originY: number }) {
+/** One-shot burst from a point near the top of the screen. Auto-unmounts once complete. */
+export const ConfettiBurst = memo(function ConfettiBurst({
+  colors,
+  originY,
+}: {
+  colors: string[];
+  originY: number;
+}) {
   const reduceMotion = useReducedMotion();
   const { width } = useWindowDimensions();
   const progress = useSharedValue(0);
+  const [finished, setFinished] = useState(false);
 
   // Randomized once per mount; useState's initializer keeps it stable across renders.
   const [particles] = useState<Particle[]>(() =>
@@ -83,10 +90,19 @@ export function ConfettiBurst({ colors, originY }: { colors: string[]; originY: 
   );
 
   useEffect(() => {
-    progress.value = withTiming(1, { duration: DURATION_MS, easing: Easing.linear });
-  }, [progress]);
+    if (reduceMotion) {
+      return;
+    }
 
-  if (reduceMotion) {
+    progress.value = withTiming(1, { duration: DURATION_MS, easing: Easing.linear });
+    const unmountTimer = setTimeout(() => {
+      setFinished(true);
+    }, DURATION_MS + 100);
+
+    return () => clearTimeout(unmountTimer);
+  }, [progress, reduceMotion]);
+
+  if (reduceMotion || finished) {
     return null;
   }
 
@@ -103,4 +119,4 @@ export function ConfettiBurst({ colors, originY }: { colors: string[]; originY: 
       ))}
     </View>
   );
-}
+});

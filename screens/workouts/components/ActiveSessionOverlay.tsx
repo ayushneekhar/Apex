@@ -1,4 +1,4 @@
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, ScrollView, View } from 'react-native';
 import type { EdgeInsets } from 'react-native-safe-area-context';
 import Animated, { Easing, SlideInRight, SlideOutRight } from 'react-native-reanimated';

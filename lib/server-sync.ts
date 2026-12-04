@@ -1,9 +1,10 @@
-import { File as FsFile, Paths } from 'expo-file-system';
+import { Directory, File as FsFile, Paths } from 'expo-file-system';
 import {
   createUploadTask,
   FileSystemUploadType,
 } from 'expo-file-system/legacy';
 import * as SecureStore from 'expo-secure-store';
+import { gzipSync } from 'fflate';
 
 import {
   applyAgentOps,
@@ -19,11 +20,13 @@ const SERVER_SYNC_CONFIG_STORE_KEY = 'apex.server-sync.config.v1';
 const SETTING_KEY_DIRTY = 'server_sync_dirty';
 const SETTING_KEY_LAST_SUCCESS_AT = 'server_sync_last_success_at';
 const SETTING_KEY_LAST_ERROR = 'server_sync_last_error';
+const SETTING_KEY_LAST_SYNCED_HASH = 'server_sync_last_synced_hash';
 
 const SYNC_DEBOUNCE_MS = 5_000;
 const SYNC_TIMEOUT_MS = 30_000;
 const FOREGROUND_STALE_MS = 6 * 60 * 60 * 1000;
 const FOREGROUND_MIN_INTERVAL_MS = 10_000;
+const OFFLINE_BACKOFF_STEPS_MS = [15_000, 60_000, 5 * 60_000] as const;
 
 export type ServerSyncConfig = {
   enabled: boolean;
@@ -85,8 +88,57 @@ let rerunRequested = false;
 let mutationVersion = 0;
 let lastForegroundCheckAt = 0;
 let lastAppliedOpsCount = 0;
+let consecutiveFailures = 0;
+let nextAllowedAutoSyncAt = 0;
+let cachedConfig: ServerSyncConfig | null = null;
+let tempFilesSwept = false;
 const statusListeners = new Set<StatusListener>();
 const dataChangedListeners = new Set<DataChangedListener>();
+
+/** Fast deterministic 64-bit FNV-1a + length fingerprint for pre-upload change detection. */
+function fingerprintBytes(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= b ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${bytes.length}:${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+    .toString(16)
+    .padStart(8, '0')}`;
+}
+
+function sweepOrphanedSyncTempFiles(): void {
+  if (tempFilesSwept) {
+    return;
+  }
+  tempFilesSwept = true;
+
+  try {
+    const cacheDir = new Directory(Paths.cache);
+    if (!cacheDir.exists) {
+      return;
+    }
+    for (const entry of cacheDir.list()) {
+      if (
+        entry instanceof FsFile &&
+        entry.name.startsWith('apex-sync-') &&
+        (entry.name.endsWith('.db') || entry.name.endsWith('.db.gz'))
+      ) {
+        try {
+          entry.delete();
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    }
+  } catch {
+    // Ignore cache directory listing failures.
+  }
+}
 
 export function normalizeServerUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
@@ -120,14 +172,20 @@ function normalizeConfig(raw: Partial<ServerSyncConfig> | null | undefined): Ser
 }
 
 export async function loadServerSyncConfig(): Promise<ServerSyncConfig> {
+  if (cachedConfig !== null) {
+    return { ...cachedConfig };
+  }
+
   try {
     const raw = await SecureStore.getItemAsync(SERVER_SYNC_CONFIG_STORE_KEY);
     if (!raw) {
-      return { ...DEFAULT_SERVER_SYNC_CONFIG };
+      cachedConfig = { ...DEFAULT_SERVER_SYNC_CONFIG };
+      return { ...cachedConfig };
     }
 
     const parsed = JSON.parse(raw) as Partial<ServerSyncConfig>;
-    return normalizeConfig(parsed);
+    cachedConfig = normalizeConfig(parsed);
+    return { ...cachedConfig };
   } catch {
     return { ...DEFAULT_SERVER_SYNC_CONFIG };
   }
@@ -136,7 +194,8 @@ export async function loadServerSyncConfig(): Promise<ServerSyncConfig> {
 export async function saveServerSyncConfig(config: ServerSyncConfig): Promise<ServerSyncConfig> {
   const normalized = normalizeConfig(config);
   await SecureStore.setItemAsync(SERVER_SYNC_CONFIG_STORE_KEY, JSON.stringify(normalized));
-  return normalized;
+  cachedConfig = normalized;
+  return { ...normalized };
 }
 
 export async function loadServerSyncStatus(): Promise<ServerSyncStatus> {
@@ -216,12 +275,15 @@ async function setDirtyFlag(dirty: boolean): Promise<void> {
   }
 }
 
-async function recordSyncSuccess(clearDirty: boolean): Promise<void> {
+async function recordSyncSuccess(clearDirty: boolean, syncedHash?: string): Promise<void> {
+  consecutiveFailures = 0;
+  nextAllowedAutoSyncAt = 0;
   try {
     await Promise.all([
       setAppSetting(SETTING_KEY_LAST_SUCCESS_AT, String(Date.now())),
       deleteAppSetting(SETTING_KEY_LAST_ERROR),
       ...(clearDirty ? [setAppSetting(SETTING_KEY_DIRTY, '0')] : []),
+      ...(syncedHash ? [setAppSetting(SETTING_KEY_LAST_SYNCED_HASH, syncedHash)] : []),
     ]);
   } catch {
     // Best-effort status persistence.
@@ -229,6 +291,9 @@ async function recordSyncSuccess(clearDirty: boolean): Promise<void> {
 }
 
 async function recordSyncError(message: string): Promise<void> {
+  const stepIndex = Math.min(consecutiveFailures, OFFLINE_BACKOFF_STEPS_MS.length - 1);
+  consecutiveFailures += 1;
+  nextAllowedAutoSyncAt = Date.now() + OFFLINE_BACKOFF_STEPS_MS[stepIndex];
   try {
     await Promise.all([
       setAppSetting(SETTING_KEY_LAST_ERROR, message),
@@ -382,55 +447,29 @@ async function pullAndApplyPendingOps(config: ServerSyncConfig): Promise<{
   };
 }
 
-async function syncOnce(
+async function uploadSnapshotFile(
   config: ServerSyncConfig,
-  options: { uploadIfClean: boolean }
-): Promise<ServerSyncResult> {
-  if (!isValidServerUrl(config.serverUrl)) {
-    const error = 'Server URL must start with https:// or http://.';
-    await recordSyncError(error);
-    return { ok: false, error };
-  }
-
-  if (!config.syncToken) {
-    const error = 'Sync token is required.';
-    await recordSyncError(error);
-    return { ok: false, error };
-  }
-
-  const startVersion = mutationVersion;
+  payloadBytes: Uint8Array,
+  compressed: boolean
+): Promise<{
+  response: Awaited<ReturnType<ReturnType<typeof createUploadTask>['uploadAsync']>>;
+  timedOut: boolean;
+}> {
   let timedOut = false;
-  let tempFile: FsFile | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const suffix = compressed ? '.db.gz' : '.db';
+  const tempFile = new FsFile(
+    Paths.cache,
+    `apex-sync-${Date.now()}-${Math.random().toString(36).slice(2, 10)}${suffix}`
+  );
 
   try {
-    // Step 1: Pull and apply any pending PC -> phone agent ops first
-    const opsResult = await pullAndApplyPendingOps(config);
-
-    // If this was a clean foreground check and no ops were applied, skip uploading the DB snapshot
-    if (!options.uploadIfClean && opsResult.appliedCount === 0 && opsResult.errorCount === 0) {
-      return {
-        ok: true,
-        receivedAt: new Date().toISOString(),
-        sizeBytes: 0,
-        appliedOpsCount: 0,
-        errorOpsCount: 0,
-      };
-    }
-
-    // Step 2: Upload the current phone SQLite snapshot (now reflecting applied agent ops)
-    const bytes = await exportDatabaseBackupBytes();
-    const byteLength = bytes.byteLength;
-
-    tempFile = new FsFile(
-      Paths.cache,
-      `apex-sync-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.db`
-    );
     tempFile.create({ overwrite: true });
-    tempFile.write(bytes);
+    tempFile.write(payloadBytes);
 
     const headers = buildAuthHeaders(config, {
       'Content-Type': 'application/vnd.sqlite3',
+      ...(compressed ? { 'Content-Encoding': 'gzip' } : {}),
       'X-Apex-Client-Time': new Date().toISOString(),
       'X-Apex-App-Version': getBinaryAppVersion(),
     });
@@ -447,6 +486,104 @@ async function syncOnce(
     }, SYNC_TIMEOUT_MS);
 
     const response = await uploadTask.uploadAsync();
+    return { response, timedOut };
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+
+    try {
+      if (tempFile.exists) {
+        tempFile.delete();
+      }
+    } catch {
+      // Best-effort temp file cleanup.
+    }
+  }
+}
+
+async function syncOnce(
+  config: ServerSyncConfig,
+  options: { uploadIfClean: boolean; forceUpload?: boolean }
+): Promise<ServerSyncResult> {
+  if (!isValidServerUrl(config.serverUrl)) {
+    const error = 'Server URL must start with https:// or http://.';
+    await recordSyncError(error);
+    return { ok: false, error };
+  }
+
+  if (!config.syncToken) {
+    const error = 'Sync token is required.';
+    await recordSyncError(error);
+    return { ok: false, error };
+  }
+
+  sweepOrphanedSyncTempFiles();
+
+  const startVersion = mutationVersion;
+  let timedOut = false;
+
+  try {
+    // Step 1: Pull and apply any pending PC -> phone agent ops first
+    const opsResult = await pullAndApplyPendingOps(config);
+
+    // If this was a clean foreground check and no ops were applied, skip uploading the DB snapshot
+    if (!options.uploadIfClean && opsResult.appliedCount === 0 && opsResult.errorCount === 0) {
+      return {
+        ok: true,
+        receivedAt: new Date().toISOString(),
+        sizeBytes: 0,
+        appliedOpsCount: 0,
+        errorOpsCount: 0,
+      };
+    }
+
+    // Step 2: Serialize SQLite snapshot and skip upload if identical to last synced hash
+    const bytes = await exportDatabaseBackupBytes();
+    const byteLength = bytes.byteLength;
+    const currentHash = fingerprintBytes(bytes);
+
+    if (!options.forceUpload && opsResult.appliedCount === 0) {
+      const [lastSyncedHash, lastSuccessRaw] = await Promise.all([
+        getAppSetting(SETTING_KEY_LAST_SYNCED_HASH),
+        getAppSetting(SETTING_KEY_LAST_SUCCESS_AT),
+      ]);
+      if (lastSyncedHash === currentHash && lastSuccessRaw !== null) {
+        await recordSyncSuccess(mutationVersion === startVersion, currentHash);
+        return {
+          ok: true,
+          receivedAt: new Date().toISOString(),
+          sizeBytes: 0,
+          appliedOpsCount: 0,
+          errorOpsCount: opsResult.errorCount,
+        };
+      }
+    }
+
+    // Step 3: Gzip-compress SQLite snapshot (typically 70-80% smaller), falling back to raw on 415
+    let uploadBytes: Uint8Array = bytes;
+    let useGzip = false;
+    try {
+      const compressed = gzipSync(bytes, { level: 6 });
+      if (compressed.byteLength < bytes.byteLength) {
+        uploadBytes = compressed;
+        useGzip = true;
+      }
+    } catch {
+      uploadBytes = bytes;
+      useGzip = false;
+    }
+
+    let uploadResult = await uploadSnapshotFile(config, uploadBytes, useGzip);
+    timedOut = uploadResult.timedOut;
+
+    if (useGzip && uploadResult.response?.status === 415) {
+      // Backward compatibility for older pc-control servers without gzip support.
+      uploadResult = await uploadSnapshotFile(config, bytes, false);
+      timedOut = uploadResult.timedOut;
+    }
+
+    const response = uploadResult.response;
 
     if (!response) {
       const error = timedOut ? 'Sync request timed out.' : 'Sync upload was cancelled.';
@@ -485,7 +622,7 @@ async function syncOnce(
         ? payload.sizeBytes
         : byteLength;
 
-    await recordSyncSuccess(mutationVersion === startVersion);
+    await recordSyncSuccess(mutationVersion === startVersion, currentHash);
     return {
       ok: true,
       receivedAt,
@@ -498,26 +635,13 @@ async function syncOnce(
     const message = getErrorMessage(error, timedOut || isAbort);
     await recordSyncError(message);
     return { ok: false, error: message };
-  } finally {
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-
-    if (tempFile) {
-      try {
-        if (tempFile.exists) {
-          tempFile.delete();
-        }
-      } catch {
-        // Best-effort temp file cleanup.
-      }
-    }
   }
 }
 
 function executeSyncWithGuard(
   requireEnabled: boolean,
-  uploadIfClean = true
+  uploadIfClean = true,
+  forceUpload = false
 ): Promise<ServerSyncResult> {
   if (inFlightPromise) {
     if (requireEnabled) {
@@ -533,7 +657,7 @@ function executeSyncWithGuard(
         return { ok: false, error: 'Server sync is disabled.' };
       }
 
-      return await syncOnce(config, { uploadIfClean });
+      return await syncOnce(config, { uploadIfClean, forceUpload });
     } catch (error) {
       const message = getErrorMessage(error, false);
       await recordSyncError(message);
@@ -550,7 +674,7 @@ function executeSyncWithGuard(
 
     if (rerunRequested) {
       rerunRequested = false;
-      void executeSyncWithGuard(true, true);
+      void executeSyncWithGuard(true, true, false);
     }
   });
 
@@ -558,6 +682,9 @@ function executeSyncWithGuard(
 }
 
 export async function syncNow(): Promise<ServerSyncResult> {
+  consecutiveFailures = 0;
+  nextAllowedAutoSyncAt = 0;
+
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
@@ -568,7 +695,7 @@ export async function syncNow(): Promise<ServerSyncResult> {
     return inFlightPromise;
   }
 
-  return executeSyncWithGuard(false, true);
+  return executeSyncWithGuard(false, true, true);
 }
 
 export function requestSync(): void {
@@ -584,10 +711,11 @@ export function requestSync(): void {
     clearTimeout(debounceTimer);
   }
 
+  const delayMs = Math.max(SYNC_DEBOUNCE_MS, nextAllowedAutoSyncAt - Date.now());
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
-    void executeSyncWithGuard(true, true);
-  }, SYNC_DEBOUNCE_MS);
+    void executeSyncWithGuard(true, true, false);
+  }, delayMs);
 }
 
 export async function syncOnForegroundIfNeeded(): Promise<void> {
@@ -598,6 +726,10 @@ export async function syncOnForegroundIfNeeded(): Promise<void> {
     }
 
     const now = Date.now();
+    if (now < nextAllowedAutoSyncAt) {
+      return;
+    }
+
     const status = await loadServerSyncStatus();
     const isStale =
       status.lastSuccessAt === null || now - status.lastSuccessAt > FOREGROUND_STALE_MS;
@@ -608,7 +740,7 @@ export async function syncOnForegroundIfNeeded(): Promise<void> {
     }
 
     lastForegroundCheckAt = now;
-    await executeSyncWithGuard(true, needsUpload);
+    await executeSyncWithGuard(true, needsUpload, false);
   } catch {
     // Fail silently in the background.
   }

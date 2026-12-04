@@ -1,3 +1,4 @@
+import { useIsFocused } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Switch, View } from 'react-native';
 
@@ -42,6 +43,7 @@ function formatRelativeSyncTime(timestampMs: number, nowMs: number): string {
 
 export function ServerSyncSection() {
   const theme = useAppTheme();
+  const isFocused = useIsFocused();
 
   const [config, setConfig] = useState<ServerSyncConfig>(DEFAULT_SERVER_SYNC_CONFIG);
   const [loaded, setLoaded] = useState(false);
@@ -81,16 +83,26 @@ export function ServerSyncSection() {
       setNowMs(Date.now());
     });
 
-    const intervalId = setInterval(() => {
-      setNowMs(Date.now());
-    }, 30_000);
-
     return () => {
       mounted = false;
       unsubscribe();
-      clearInterval(intervalId);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isFocused) {
+      return;
+    }
+    const refreshNow = () => {
+      setNowMs(Date.now());
+    };
+    const immediateId = setTimeout(refreshNow, 0);
+    const intervalId = setInterval(refreshNow, 30_000);
+    return () => {
+      clearTimeout(immediateId);
+      clearInterval(intervalId);
+    };
+  }, [isFocused]);
 
   const urlFormatInvalid =
     config.serverUrl.trim().length > 0 && !isValidServerUrl(config.serverUrl);

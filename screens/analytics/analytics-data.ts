@@ -61,10 +61,18 @@ function estimateOneRepMaxKg(weightKg: number, reps: number): number {
   return reps === 1 ? weightKg : weightKg * (1 + reps / 30);
 }
 
+const exerciseHistoriesCache = new WeakMap<Workout[], Map<SourceFilter, ExerciseHistory[]>>();
+
 export function buildExerciseHistories(
   workouts: Workout[],
   sourceFilter: SourceFilter = 'all'
 ): ExerciseHistory[] {
+  let byFilter = exerciseHistoriesCache.get(workouts);
+  const cached = byFilter?.get(sourceFilter);
+  if (cached) {
+    return cached;
+  }
+
   const byExercise = new Map<string, ExerciseSessionPoint[]>();
   const loadKinds = new Map<string, { positive: boolean; negative: boolean }>();
 
@@ -176,7 +184,13 @@ export function buildExerciseHistories(
     });
   });
 
-  return histories.sort((a, b) => b.lastPerformedAt - a.lastPerformedAt);
+  const sorted = histories.sort((a, b) => b.lastPerformedAt - a.lastPerformedAt);
+  if (!byFilter) {
+    byFilter = new Map();
+    exerciseHistoriesCache.set(workouts, byFilter);
+  }
+  byFilter.set(sourceFilter, sorted);
+  return sorted;
 }
 
 export function buildBodyweightSeries(

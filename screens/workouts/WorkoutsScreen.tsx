@@ -27,7 +27,7 @@ export default function WorkoutsScreen() {
         },
       ]}
     >
-      <NeonGridBackground />
+      <NeonGridBackground paused={controller.isSessionScreenOpen} />
 
       <KeyboardAwareScrollView
         bottomOffset={layout.screenTopInset}

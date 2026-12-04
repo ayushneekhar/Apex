@@ -37,15 +37,11 @@ export default function SettingsScreen() {
   const settings = useAppStore((state) => state.settings);
   const workouts = useAppStore((state) => state.workouts);
   const gyms = useAppStore((state) => state.gyms);
-  const agentChanges = useAppStore((state) => state.agentChanges);
+  const activeAgentChangeCount = useAppStore((state) => state.activeAgentChangeCount);
   const mutating = useAppStore((state) => state.mutating);
   const defaultGym = useMemo(
     () => gyms.find((gym) => gym.isDefault) ?? null,
     [gyms]
-  );
-  const activeAgentChangeCount = useMemo(
-    () => agentChanges.filter((item) => item.undoneAt === null).length,
-    [agentChanges]
   );
   const restoreWorkout = useAppStore((state) => state.restoreWorkout);
   const setTheme = useAppStore((state) => state.setTheme);

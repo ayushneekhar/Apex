@@ -5,7 +5,15 @@ import { Platform } from 'react-native';
 
 import { exportDatabaseBackupBytes } from '@/lib/database';
 
-WebBrowser.maybeCompleteAuthSession();
+let authSessionCompleted = false;
+
+export function ensureGoogleDriveAuthSessionCompleted(): void {
+  if (authSessionCompleted) {
+    return;
+  }
+  authSessionCompleted = true;
+  WebBrowser.maybeCompleteAuthSession();
+}
 
 const GOOGLE_DISCOVERY = {
   authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
@@ -296,6 +304,7 @@ function buildGoogleDriveBackupQuery(): string {
 }
 
 export async function connectGoogleDrive(): Promise<boolean> {
+  ensureGoogleDriveAuthSessionCompleted();
   const request = new AuthSession.AuthRequest({
     clientId: getGoogleDriveClientId(),
     scopes: [GOOGLE_DRIVE_SCOPE],

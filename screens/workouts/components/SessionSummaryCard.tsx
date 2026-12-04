@@ -1,16 +1,147 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { memo, useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppText } from "@/components/ui/app-text";
+import type { AppTheme } from "@/constants/app-themes";
 import { designTokens } from "@/constants/design-system";
 import { formatWeightFromKg } from "@/lib/weight";
+import type { ActiveRestTimer, ActiveWorkoutSession } from "@/types/workout";
 
 import type { WorkoutsScreenController } from "../hooks/use-workouts-screen-controller";
-import { formatDuration } from "../utils";
+import { formatDuration, getElapsedMs } from "../utils";
 import { RestProgressBar, type RestPhase } from "./RestProgressBar";
 import { styles } from "./SessionSummaryCard.styles";
 
 const { opacity, sizes } = designTokens;
+
+const StatCell = memo(function StatCell({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}) {
+  return (
+    <View style={styles.sessionStatCell}>
+      <AppText variant="micro" tone="muted" style={styles.sessionStatLabel}>
+        {label}
+      </AppText>
+      <AppText variant="heading">{value}</AppText>
+    </View>
+  );
+});
+
+/** Isolated 1Hz leaf timer so only this text node re-renders every second. */
+const SessionElapsedText = memo(function SessionElapsedText({
+  session,
+}: {
+  session: ActiveWorkoutSession;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => {
+      setNow(Date.now());
+    };
+    const immediateId = setTimeout(tick, 0);
+    if (session.isPaused) {
+      return () => {
+        clearTimeout(immediateId);
+      };
+    }
+
+    const intervalId = setInterval(tick, 1000);
+
+    return () => {
+      clearTimeout(immediateId);
+      clearInterval(intervalId);
+    };
+  }, [session.isPaused, session.pauseStartedAt, session.startedAt, session.totalPausedMs]);
+
+  return (
+    <AppText variant="display">
+      {formatDuration(getElapsedMs(session, now))}
+    </AppText>
+  );
+});
+
+/** Isolated 1Hz leaf rest readout + Skia progress bar. */
+const RestTimerSection = memo(function RestTimerSection({
+  theme,
+  restTimer,
+}: {
+  theme: AppTheme;
+  restTimer: ActiveRestTimer;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => {
+      setNow(Date.now());
+    };
+    const immediateId = setTimeout(tick, 0);
+    const intervalId = setInterval(tick, 1000);
+
+    return () => {
+      clearTimeout(immediateId);
+      clearInterval(intervalId);
+    };
+  }, [restTimer.endsAt, restTimer.setId]);
+
+  const restRemainingMs = Math.max(0, restTimer.endsAt - now);
+  const restOvertimeMs = Math.max(0, now - restTimer.endsAt);
+  const restIsComplete = restRemainingMs === 0;
+  const restPhase: RestPhase =
+    restOvertimeMs > 0 ? "overtime" : restIsComplete ? "ready" : "counting";
+
+  return (
+    <View
+      style={[
+        styles.restTimerCard,
+        {
+          borderColor:
+            restOvertimeMs > 0
+              ? theme.palette.danger
+              : restIsComplete
+              ? theme.palette.success
+              : theme.palette.accent,
+          backgroundColor: theme.palette.panelSoft,
+        },
+      ]}
+    >
+      <View style={styles.restTimerHeaderRow}>
+        <AppText variant="micro" tone="muted">
+          Rest Timer
+        </AppText>
+        <AppText
+          variant="label"
+          tone={
+            restOvertimeMs > 0
+              ? "danger"
+              : restIsComplete
+              ? "success"
+              : "accent"
+          }
+        >
+          {restIsComplete
+            ? restOvertimeMs > 0
+              ? `+${formatDuration(restOvertimeMs)}`
+              : "Ready"
+            : formatDuration(restRemainingMs)}
+        </AppText>
+      </View>
+      <AppText tone="muted">
+        {restOvertimeMs > 0
+          ? `${restTimer.exerciseName}: overtime rest.`
+          : restIsComplete
+          ? `${restTimer.exerciseName}: go crush the next set.`
+          : `${restTimer.exerciseName}: recover now.`}
+      </AppText>
+      <RestProgressBar theme={theme} restTimer={restTimer} phase={restPhase} />
+    </View>
+  );
+});
 
 export function SessionSummaryCard({
   controller,
@@ -22,13 +153,6 @@ export function SessionSummaryCard({
   if (!activeSession) {
     return null;
   }
-
-  const restPhase: RestPhase =
-    controller.restOvertimeMs > 0
-      ? "overtime"
-      : controller.restIsComplete
-      ? "ready"
-      : "counting";
 
   return (
     <View
@@ -44,9 +168,7 @@ export function SessionSummaryCard({
         Session Time
       </AppText>
       <View style={styles.timerValueRow}>
-        <AppText variant="display">
-          {formatDuration(controller.sessionElapsed)}
-        </AppText>
+        <SessionElapsedText session={activeSession} />
         <Pressable
           onPress={() => {
             void controller.toggleSessionPaused();
@@ -77,54 +199,7 @@ export function SessionSummaryCard({
       </View>
 
       {controller.activeRestTimer ? (
-        <View
-          style={[
-            styles.restTimerCard,
-            {
-              borderColor:
-                controller.restOvertimeMs > 0
-                  ? theme.palette.danger
-                  : controller.restIsComplete
-                  ? theme.palette.success
-                  : theme.palette.accent,
-              backgroundColor: theme.palette.panelSoft,
-            },
-          ]}
-        >
-          <View style={styles.restTimerHeaderRow}>
-            <AppText variant="micro" tone="muted">
-              Rest Timer
-            </AppText>
-            <AppText
-              variant="label"
-              tone={
-                controller.restOvertimeMs > 0
-                  ? "danger"
-                  : controller.restIsComplete
-                  ? "success"
-                  : "accent"
-              }
-            >
-              {controller.restIsComplete
-                ? controller.restOvertimeMs > 0
-                  ? `+${formatDuration(controller.restOvertimeMs)}`
-                  : "Ready"
-                : formatDuration(controller.restRemainingMs)}
-            </AppText>
-          </View>
-          <AppText tone="muted">
-            {controller.restOvertimeMs > 0
-              ? `${controller.activeRestTimer.exerciseName}: overtime rest.`
-              : controller.restIsComplete
-              ? `${controller.activeRestTimer.exerciseName}: go crush the next set.`
-              : `${controller.activeRestTimer.exerciseName}: recover now.`}
-          </AppText>
-          <RestProgressBar
-            theme={theme}
-            restTimer={controller.activeRestTimer}
-            phase={restPhase}
-          />
-        </View>
+        <RestTimerSection theme={theme} restTimer={controller.activeRestTimer} />
       ) : null}
 
       <View style={styles.sessionStatsRow}>
@@ -163,15 +238,4 @@ export function SessionSummaryCard({
       ) : null}
     </View>
   );
-
-  function StatCell({ label, value }: { label: string; value: string }) {
-    return (
-      <View style={styles.sessionStatCell}>
-        <AppText variant="micro" tone="muted" style={styles.sessionStatLabel}>
-          {label}
-        </AppText>
-        <AppText variant="heading">{value}</AppText>
-      </View>
-    );
-  }
 }

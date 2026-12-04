@@ -69,6 +69,9 @@ export function useWorkoutsScreenController() {
   const decrementOrCompleteSessionSet = useAppStore(
     (state) => state.decrementOrCompleteSessionSet
   );
+  const completeOrSetSessionSetReps = useAppStore(
+    (state) => state.completeOrSetSessionSetReps
+  );
   const setSessionSetCustomValues = useAppStore(
     (state) => state.setSessionSetCustomValues
   );
@@ -84,6 +87,9 @@ export function useWorkoutsScreenController() {
   const editWorkout = useAppStore((state) => state.editWorkout);
 
   const [showAllForGymId, setShowAllForGymId] = useState<string | null>(null);
+  const [currentWeekStart, setCurrentWeekStart] = useState(() =>
+    getWeekStartTimestamp(Date.now())
+  );
   const lastAutoDetectAtRef = useRef(0);
 
   const activeGym = useMemo(() => {
@@ -118,8 +124,12 @@ export function useWorkoutsScreenController() {
   );
 
   // Silently auto-detect nearest gym when entering Workouts screen (non-blocking).
+  // Reads activeSession from store imperatively so set completions never re-trigger GPS.
   useFocusEffect(
     useCallback(() => {
+      const nextWeekStart = getWeekStartTimestamp(Date.now());
+      setCurrentWeekStart((prev) => (prev === nextWeekStart ? prev : nextWeekStart));
+
       if (gymSelectionMode !== "auto") {
         return;
       }
@@ -130,15 +140,15 @@ export function useWorkoutsScreenController() {
         return;
       }
       const now = Date.now();
-      if (now - lastAutoDetectAtRef.current < 30_000) {
+      if (now - lastAutoDetectAtRef.current < 5 * 60_000) {
         return;
       }
       lastAutoDetectAtRef.current = now;
       void detectCurrentGym({
         requestPermission: false,
-        attachToActiveSession: Boolean(activeSession),
+        attachToActiveSession: Boolean(useAppStore.getState().activeSession),
       });
-    }, [activeSession, detectCurrentGym, gymSelectionMode, gyms])
+    }, [detectCurrentGym, gymSelectionMode, gyms])
   );
 
   const activeWorkouts = useMemo(
@@ -173,11 +183,11 @@ export function useWorkoutsScreenController() {
     activeSession,
     workouts,
     weightUnit: effectiveWeightUnit,
-    now: sessionUi.now,
     setSessionActionError: sessionUi.setSessionActionError,
     closeSessionScreen: sessionUi.closeSessionScreen,
     onSessionFinished: (result) => navigation.navigate("WorkoutSummary", result),
     decrementOrCompleteSessionSet,
+    completeOrSetSessionSetReps,
     setSessionSetCustomValues,
     updateActiveSessionExerciseTargets,
     editWorkout,
@@ -198,8 +208,6 @@ export function useWorkoutsScreenController() {
 
   const isQuickSession = activeSession?.workoutId === QUICK_WORKOUT_ID;
 
-  const { now: _sessionNow, ...sessionUiPublic } = sessionUi;
-
   const sessionDateFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(undefined, {
@@ -212,8 +220,6 @@ export function useWorkoutsScreenController() {
 
   // All workouts, archived included: retiring a template shouldn't cost XP.
   const level = useMemo(() => getCurrentLevel(workouts), [workouts]);
-  // Keyed on the week, not the ticking clock, so it only recomputes when a week rolls over.
-  const currentWeekStart = getWeekStartTimestamp(sessionUi.now);
   const weekStreak = useMemo(
     () =>
       getActiveWeekStreak(
@@ -333,7 +339,7 @@ export function useWorkoutsScreenController() {
     level,
     weekStreak,
 
-    ...sessionUiPublic,
+    ...sessionUi,
     beginWorkout,
 
     ...sessionSetActions,

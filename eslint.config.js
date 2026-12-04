@@ -7,4 +7,25 @@ module.exports = defineConfig([
   {
     ignores: ['dist/*'],
   },
+  {
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@expo/vector-icons',
+              message:
+                'Use a deep import (e.g. "@expo/vector-icons/Ionicons") to avoid bundling ~7MB of unused icon fonts into OTA updates.',
+            },
+            {
+              name: '@expo-google-fonts/unbounded',
+              message:
+                'Use deep weight imports (e.g. "@expo-google-fonts/unbounded/400Regular") to avoid bundling unused font weights.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]);

@@ -994,19 +994,73 @@ export async function undoAgentBatchInDb(db: SqliteExecutor, batchId: string): P
   return count;
 }
 
+export async function countActiveAgentChangesInDb(db: SqliteExecutor): Promise<number> {
+  const row = await db.getFirstAsync<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM agent_change_log WHERE undone_at IS NULL;'
+  );
+  return typeof row?.count === 'number' && Number.isFinite(row.count) ? row.count : 0;
+}
+
+export async function pruneUndoneAgentChangeSnapshotsInDb(
+  db: SqliteExecutor,
+  olderThanMs = 30 * 24 * 60 * 60 * 1000
+): Promise<void> {
+  const cutoff = Date.now() - olderThanMs;
+  await db.runAsync(
+    `
+      UPDATE agent_change_log
+      SET before_json = NULL, after_json = NULL
+      WHERE undone_at IS NOT NULL
+        AND undone_at < ?
+        AND (before_json IS NOT NULL OR after_json IS NOT NULL);
+    `,
+    cutoff
+  );
+}
+
 export async function listAgentChangeLogInDb(
   db: SqliteExecutor,
-  limit = 100
+  limit = 100,
+  includeSnapshots = false
 ): Promise<AgentChangeLogEntry[]> {
-  const rows = await db.getAllAsync<DbChangeLogRow>(
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  if (includeSnapshots) {
+    const rows = await db.getAllAsync<DbChangeLogRow>(
+      `
+        SELECT id, op_id, batch_id, op_type, agent_name, entity_type, entity_id,
+               summary, before_json, after_json, created_at, undone_at
+        FROM agent_change_log
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ?;
+      `,
+      safeLimit
+    );
+
+    return rows.map((row) => ({
+      id: row.id,
+      opId: row.op_id,
+      batchId: row.batch_id,
+      opType: row.op_type,
+      agentName: row.agent_name,
+      entityType: row.entity_type as AgentChangeEntityType,
+      entityId: row.entity_id,
+      summary: row.summary,
+      beforeJson: row.before_json,
+      afterJson: row.after_json,
+      createdAt: row.created_at,
+      undoneAt: row.undone_at,
+    }));
+  }
+
+  const rows = await db.getAllAsync<Omit<DbChangeLogRow, 'before_json' | 'after_json'>>(
     `
       SELECT id, op_id, batch_id, op_type, agent_name, entity_type, entity_id,
-             summary, before_json, after_json, created_at, undone_at
+             summary, created_at, undone_at
       FROM agent_change_log
       ORDER BY created_at DESC, rowid DESC
       LIMIT ?;
     `,
-    Math.max(1, Math.min(500, Math.floor(limit)))
+    safeLimit
   );
 
   return rows.map((row) => ({
@@ -1018,8 +1072,8 @@ export async function listAgentChangeLogInDb(
     entityType: row.entity_type as AgentChangeEntityType,
     entityId: row.entity_id,
     summary: row.summary,
-    beforeJson: row.before_json,
-    afterJson: row.after_json,
+    beforeJson: null,
+    afterJson: null,
     createdAt: row.created_at,
     undoneAt: row.undone_at,
   }));

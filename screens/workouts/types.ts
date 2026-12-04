@@ -6,6 +6,8 @@ export type AppTheme = ReturnType<typeof useAppTheme>;
 
 export type ExerciseDraft = {
   id: string;
+  /** Database exercise ID when editing an existing template exercise. */
+  existingExerciseId?: string;
   name: string;
   sets: string;
   reps: string;

@@ -1,3 +1,4 @@
+import { useIsFocused } from '@react-navigation/native';
 import {
   BlurMask,
   Circle,
@@ -9,10 +10,11 @@ import {
   useFont,
   vec,
 } from '@shopify/react-native-skia';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react';
-import { View } from 'react-native';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, View } from 'react-native';
 import { Gesture } from 'react-native-gesture-handler';
 import {
+  cancelAnimation,
   Easing,
   useAnimatedReaction,
   useDerivedValue,
@@ -83,6 +85,17 @@ export function ProgressChart({
   accessibilityLabel,
 }: ProgressChartProps) {
   const font = useFont(AXIS_FONT, 10);
+  const isFocused = useIsFocused();
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+
+  const isPulseActive = isFocused && isAppActive;
   const { state: pressState } = useChartPressState({ x: 0, y: { v: 0 } });
   const reveal = useSharedValue(0);
   const xScaleRef = useRef<((value: number) => number) | null>(null);
@@ -245,7 +258,14 @@ export function ProgressChart({
                 </RevealGroup>
 
                 {last?.y != null ? (
-                  <PulseDot x={last.x} y={last.y} color={color} reveal={reveal} surface={theme.palette.panel} />
+                  <PulseDot
+                    x={last.x}
+                    y={last.y}
+                    color={color}
+                    reveal={reveal}
+                    surface={theme.palette.panel}
+                    active={isPulseActive}
+                  />
                 ) : null}
 
                 <SelectionMarker
@@ -298,18 +318,29 @@ function PulseDot({
   color,
   surface,
   reveal,
+  active,
 }: {
   x: number;
   y: number;
   color: string;
   surface: string;
   reveal: SharedValue<number>;
+  active: boolean;
 }) {
   const pulse = useSharedValue(0);
 
   useEffect(() => {
+    if (!active) {
+      cancelAnimation(pulse);
+      pulse.value = 0;
+      return;
+    }
+
     pulse.value = withRepeat(withTiming(1, { duration: 1600, easing: Easing.out(Easing.quad) }), -1, false);
-  }, [pulse]);
+    return () => {
+      cancelAnimation(pulse);
+    };
+  }, [active, pulse]);
 
   const visible = useDerivedValue(() => (reveal.value > 0.96 ? withTiming(1, { duration: 180 }) : 0));
   const haloRadius = useDerivedValue(() => 5 + pulse.value * 11);

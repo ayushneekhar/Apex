@@ -40,6 +40,7 @@ import { useAppTheme } from "@/hooks/use-app-theme";
 import { triggerSelectionHaptic } from "@/lib/haptics";
 import {
   configureRestNotifications,
+  dismissDeliveredRestNotification,
   syncRestCompleteNotification,
 } from "@/lib/rest-notifications";
 import {
@@ -274,6 +275,8 @@ export default function App() {
         const restTimer = useAppStore.getState().activeSession?.restTimer ?? null;
         if (restTimer?.endsAt && restTimer.endsAt > Date.now()) {
           void syncRestCompleteNotification(restTimer).catch(() => undefined);
+        } else {
+          void dismissDeliveredRestNotification().catch(() => undefined);
         }
       }
     });

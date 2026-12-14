@@ -25,6 +25,7 @@ import { formatWeightFromKg, getDefaultWeeklyIncrementKg } from "@/lib/weight";
 import { useAppStore } from "@/store/use-app-store";
 import type { RootStackParamList } from "@/types/navigation";
 import BackupCenterScreen from "./BackupCenterScreen";
+import { RestTimerAlertsSection } from "./settings/RestTimerAlertsSection";
 import { ServerSyncSection } from "./settings/ServerSyncSection";
 import { styles } from "./SettingsScreen.styles";
 
@@ -391,6 +392,8 @@ export default function SettingsScreen() {
             />
           </View>
         </View>
+
+        <RestTimerAlertsSection />
 
         <View
           style={[

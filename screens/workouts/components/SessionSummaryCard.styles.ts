@@ -38,6 +38,26 @@ export const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: spacing.sm,
   },
+  restAlarmNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.sm,
+    borderWidth: border.thin,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    marginTop: spacing.xxs,
+  },
+  restAlarmNoticeText: {
+    flex: 1,
+  },
+  restAlarmNoticeButton: {
+    borderWidth: border.thin,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xxs,
+  },
   sessionStatsRow: {
     flexDirection: "row",
     gap: spacing.sm,

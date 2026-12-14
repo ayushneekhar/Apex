@@ -1,11 +1,17 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { memo, useEffect, useState } from "react";
-import { Pressable, View } from "react-native";
+import { AppState, Platform, Pressable, View } from "react-native";
 
 import { AppText } from "@/components/ui/app-text";
 import type { AppTheme } from "@/constants/app-themes";
 import { designTokens } from "@/constants/design-system";
+import {
+  getAndroidRestAlarmStatus,
+  openAndroidExactAlarmSettings,
+  openAndroidNotificationSettings,
+} from "@/lib/rest-notifications";
 import { formatWeightFromKg } from "@/lib/weight";
+import type { AndroidRestAlarmStatus } from "@/modules/rest-timer-alarm";
 import type { ActiveRestTimer, ActiveWorkoutSession } from "@/types/workout";
 
 import type { WorkoutsScreenController } from "../hooks/use-workouts-screen-controller";
@@ -75,6 +81,26 @@ const RestTimerSection = memo(function RestTimerSection({
   restTimer: ActiveRestTimer;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  const [androidAlarmStatus, setAndroidAlarmStatus] =
+    useState<AndroidRestAlarmStatus | null>(() =>
+      Platform.OS === "android" ? getAndroidRestAlarmStatus() : null
+    );
+
+  useEffect(() => {
+    if (Platform.OS !== "android") {
+      return;
+    }
+
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        setAndroidAlarmStatus(getAndroidRestAlarmStatus());
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
 
   useEffect(() => {
     const tick = () => {
@@ -94,6 +120,13 @@ const RestTimerSection = memo(function RestTimerSection({
   const restIsComplete = restRemainingMs === 0;
   const restPhase: RestPhase =
     restOvertimeMs > 0 ? "overtime" : restIsComplete ? "ready" : "counting";
+  const notificationsBlocked =
+    androidAlarmStatus !== null &&
+    (!androidAlarmStatus.notificationsEnabled || !androidAlarmStatus.channelEnabled);
+  const exactAlarmsMissing =
+    androidAlarmStatus !== null &&
+    !notificationsBlocked &&
+    !androidAlarmStatus.canScheduleExactAlarms;
 
   return (
     <View
@@ -139,6 +172,48 @@ const RestTimerSection = memo(function RestTimerSection({
           : `${restTimer.exerciseName}: recover now.`}
       </AppText>
       <RestProgressBar theme={theme} restTimer={restTimer} phase={restPhase} />
+      {notificationsBlocked || exactAlarmsMissing ? (
+        <View
+          style={[
+            styles.restAlarmNotice,
+            {
+              borderColor: `${theme.palette.danger}55`,
+              backgroundColor: theme.palette.panel,
+            },
+          ]}
+        >
+          <AppText
+            variant="micro"
+            tone="muted"
+            style={styles.restAlarmNoticeText}
+          >
+            {notificationsBlocked
+              ? "Notifications are blocked — rest alerts won't ring."
+              : "Exact alarms are off — Android may delay alerts when screen is off."}
+          </AppText>
+          <Pressable
+            onPress={() => {
+              if (notificationsBlocked) {
+                openAndroidNotificationSettings();
+              } else {
+                openAndroidExactAlarmSettings();
+              }
+            }}
+            style={({ pressed }) => [
+              styles.restAlarmNoticeButton,
+              {
+                borderColor: theme.palette.accent,
+                backgroundColor: `${theme.palette.accent}1f`,
+                opacity: pressed ? opacity.pressedSoft : 1,
+              },
+            ]}
+          >
+            <AppText variant="micro" tone="accent">
+              Enable
+            </AppText>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 });

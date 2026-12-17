@@ -1,10 +1,10 @@
 {
-  "version": "23",
+  "version": "24",
   "isSemver": false,
   "targetVersions": {
     "android": [
-      "1.1.1+15"
+      "1.1.1+16"
     ]
   },
-  "releaseNotes": "Native release v1.1.1+15"
+  "releaseNotes": "Native release v1.1.1+16"
 }

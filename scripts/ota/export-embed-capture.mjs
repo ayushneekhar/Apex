@@ -64,11 +64,12 @@ if (captureDirEnv) {
   mkdirSync(captureDir, { recursive: true });
   cpSync(resolve(assetsDest), captureDir, { recursive: true });
 
-  // Drop the trailing sourceMappingURL comment pointing at Gradle's intermediate map;
-  // the OTA snapshot doesn't ship that file.
+  // Drop the trailing `//# sourceMappingURL` / `//# debugId` comments that the
+  // --sourcemap-output flag adds; the result is byte-identical to the bundle
+  // `build-nitro-ota.mjs` builds with Metro.
   const bundle = readFileSync(resolve(bundleOutput), "utf8").replace(
-    /\n\/\/# sourceMappingURL=[^\n]*\s*$/,
-    "\n"
+    /(?:\n\/\/# (?:sourceMappingURL|debugId)=[^\n]*)+\s*$/,
+    ""
   );
   writeFileSync(resolve(captureDir, bundleName), bundle, "utf8");
   writeFileSync(

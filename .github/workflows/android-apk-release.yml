@@ -22,6 +22,24 @@ on:
         options:
           - development
           - production
+      abis:
+        description: ABIs to build (arm64-v8a covers modern phones; add armeabi-v7a for 32-bit/Play Store)
+        type: choice
+        required: false
+        default: arm64-v8a
+        options:
+          - arm64-v8a
+          - arm64-v8a,armeabi-v7a
+      build_aab:
+        description: Also build a Play Store AAB (bundleRelease)
+        type: boolean
+        required: false
+        default: false
+      minify:
+        description: Run R8 code + resource shrinking (~70s slower, ~smaller APK)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -54,7 +72,7 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       # Caches ~/.gradle (wrapper, dependencies, build cache). Cache is only
       # written from the default branch, which is where native builds run.
@@ -179,8 +197,14 @@ jobs:
       - name: Build APK
         shell: bash
         env:
-          # Real devices only — x86/x86_64 are emulator ABIs and double the C++ work.
-          REACT_NATIVE_ARCHITECTURES: arm64-v8a,armeabi-v7a
+          # Real devices only. x86/x86_64 are emulator ABIs; armeabi-v7a is opt-in
+          # because each extra ABI doubles the C++ compile/link work.
+          REACT_NATIVE_ARCHITECTURES: ${{ inputs.abis || 'arm64-v8a' }}
+          BUILD_AAB: ${{ inputs.build_aab && 'true' || 'false' }}
+          MINIFY: ${{ inputs.minify && 'true' || 'false' }}
+          # Capture the plain-JS bundle from Gradle's Metro pass so the matching
+          # Nitro OTA below doesn't need a second Metro run.
+          APEX_EMBED_CAPTURE_DIR: ${{ github.workspace }}/.artifacts/nitro-ota-embed/android
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
@@ -194,15 +218,21 @@ jobs:
             --build-cache
             --parallel
             -PreactNativeArchitectures="${REACT_NATIVE_ARCHITECTURES}"
+            -Pandroid.enableMinifyInReleaseBuilds="${MINIFY}"
+            -Pandroid.enableShrinkResourcesInReleaseBuilds="${MINIFY}"
             -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC"
           )
 
           cd android
           if [ "${BUILD_TYPE}" = "production" ]; then
-            echo "Building production APK + AAB (assembleRelease bundleRelease)"
+            # APK for sideloading/GitHub release; AAB (Play Console) only on request.
+            TASKS=(assembleRelease)
+            if [ "${BUILD_AAB}" = "true" ]; then
+              TASKS+=(bundleRelease)
+            fi
+            echo "Building production ${TASKS[*]} (ABIs: ${REACT_NATIVE_ARCHITECTURES}, minify: ${MINIFY})"
             # lintVital only reports fatal lint issues; not worth ~minutes per release.
-            # APK for sideloading/GitHub release, AAB for Play Console upload.
-            NODE_ENV=production ./gradlew assembleRelease bundleRelease -x lintVitalRelease "${GRADLE_ARGS[@]}"
+            NODE_ENV=production ./gradlew "${TASKS[@]}" -x lintVitalRelease "${GRADLE_ARGS[@]}"
           else
             echo "Building development APK (assembleDebug)"
             NODE_ENV=development ./gradlew assembleDebug "${GRADLE_ARGS[@]}"
@@ -237,7 +267,7 @@ jobs:
           echo "name=${FRIENDLY_NAME}" >> "$GITHUB_OUTPUT"
 
           AAB_NAME=""
-          if [ "${BUILD_TYPE}" = "production" ]; then
+          if [ "${BUILD_TYPE}" = "production" ] && [ "${{ inputs.build_aab && 'true' || 'false' }}" = "true" ]; then
             AAB_PATH="$(find android/app/build/outputs/bundle/release -type f -name '*.aab' | head -n 1)"
             if [ -z "${AAB_PATH}" ]; then
               echo "No AAB found in android/app/build/outputs/bundle/release" >&2
@@ -247,6 +277,10 @@ jobs:
             cp "${AAB_PATH}" "${AAB_NAME}"
           fi
           echo "aab=${AAB_NAME}" >> "$GITHUB_OUTPUT"
+
+          APK_BYTES=$(stat -c %s "${FRIENDLY_NAME}")
+          echo "APK size: ${APK_BYTES} bytes"
+          echo "**APK:** \`${FRIENDLY_NAME}\` — ${APK_BYTES} bytes" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         id: upload
@@ -325,7 +359,9 @@ jobs:
           OTA_VERSION: ${{ steps.counters.outputs.ota_version }}
         run: |
           set -euo pipefail
+          # Reuses the bundle captured during the Gradle build; falls back to Metro if absent.
           yarn nitro-ota:build --platform android --ota-version "${OTA_VERSION}" \
+            --prebuilt-dir .artifacts/nitro-ota-embed/android \
             --release-notes "Native release ${{ steps.version.outputs.tag }}"
 
       - name: Publish matching Nitro OTA bundle

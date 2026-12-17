@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -54,7 +55,7 @@ const otaVersion = args["ota-version"];
 
 if (platform !== "ios" && platform !== "android") {
   console.error(
-    "Usage: node scripts/ota/build-nitro-ota.mjs --platform <ios|android> --ota-version <version> [--output-dir <dir>] [--target-app-version <x.y.z>] [--release-notes <text>]"
+    "Usage: node scripts/ota/build-nitro-ota.mjs --platform <ios|android> --ota-version <version> [--output-dir <dir>] [--target-app-version <x.y.z>] [--release-notes <text>] [--prebuilt-dir <dir>]"
   );
   process.exit(1);
 }
@@ -115,16 +116,46 @@ const expoArgs = [
   bundleDir,
 ];
 
-console.log(`Building Nitro OTA bundle (${platform})...`);
-const bundleResult = spawnSync(process.execPath, expoArgs, {
-  cwd: projectRoot,
-  stdio: "inherit",
-  // Inlined into the bundle so the app knows which OTA version its JS is.
-  env: { ...process.env, EXPO_PUBLIC_BUNDLED_OTA_VERSION: otaVersion.trim() },
-});
+// Reuse the JS bundle captured during the native Gradle build (see
+// scripts/ota/export-embed-capture.mjs) instead of running Metro a second time.
+// Falls back to a fresh Metro build if the capture is missing or doesn't match.
+function tryReusePrebuilt(prebuiltDirArg) {
+  if (typeof prebuiltDirArg !== "string" || prebuiltDirArg.trim().length === 0) {
+    return false;
+  }
+  const prebuiltDir = resolve(projectRoot, prebuiltDirArg.trim());
+  const metaPath = resolve(prebuiltDir, "capture.meta.json");
+  if (!existsSync(metaPath) || !existsSync(resolve(prebuiltDir, bundleName))) {
+    console.warn(`No captured bundle at ${prebuiltDir}; running Metro instead.`);
+    return false;
+  }
+  const meta = readJson(metaPath);
+  if (meta.platform !== platform || meta.otaVersion !== otaVersion.trim()) {
+    console.warn(
+      `Captured bundle mismatch (platform=${meta.platform}, otaVersion=${meta.otaVersion}); running Metro instead.`
+    );
+    return false;
+  }
+  cpSync(prebuiltDir, bundleDir, {
+    recursive: true,
+    filter: (src) => resolve(src) !== metaPath,
+  });
+  console.log(`Reused bundle captured during the native build: ${prebuiltDir}`);
+  return true;
+}
 
-if (bundleResult.status !== 0) {
-  process.exit(bundleResult.status ?? 1);
+if (!tryReusePrebuilt(args["prebuilt-dir"])) {
+  console.log(`Building Nitro OTA bundle (${platform})...`);
+  const bundleResult = spawnSync(process.execPath, expoArgs, {
+    cwd: projectRoot,
+    stdio: "inherit",
+    // Inlined into the bundle so the app knows which OTA version its JS is.
+    env: { ...process.env, EXPO_PUBLIC_BUNDLED_OTA_VERSION: otaVersion.trim() },
+  });
+
+  if (bundleResult.status !== 0) {
+    process.exit(bundleResult.status ?? 1);
+  }
 }
 
 if (!existsSync(bundleOutput)) {

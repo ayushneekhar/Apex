@@ -202,8 +202,8 @@ jobs:
           REACT_NATIVE_ARCHITECTURES: ${{ inputs.abis || 'arm64-v8a' }}
           BUILD_AAB: ${{ inputs.build_aab && 'true' || 'false' }}
           MINIFY: ${{ inputs.minify && 'true' || 'false' }}
-          # Capture the plain-JS bundle from Gradle's Metro pass so the matching
-          # Nitro OTA below doesn't need a second Metro run.
+          # One Metro pass shared by the APK and the matching Nitro OTA
+          # (scripts/ota/export-embed-capture.mjs).
           APEX_EMBED_CAPTURE_DIR: ${{ github.workspace }}/.artifacts/nitro-ota-embed/android
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -223,6 +223,14 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC"
           )
 
+          if [ "${BUILD_TYPE}" = "production" ]; then
+            # Single Metro pass, started now so it overlaps Gradle configuration and
+            # the C++ builds. createBundleReleaseJsAndAssets waits for and reuses it,
+            # as does the matching Nitro OTA step below.
+            NODE_ENV=production node scripts/ota/export-embed-capture.mjs --produce --platform android \
+              > metro-background.log 2>&1 &
+          fi
+
           cd android
           if [ "${BUILD_TYPE}" = "production" ]; then
             # APK for sideloading/GitHub release; AAB (Play Console) only on request.
@@ -239,6 +247,9 @@ jobs:
           fi
 
           ccache --show-stats || true
+          if [ -f ../metro-background.log ]; then
+            echo "::group::Background Metro log"; cat ../metro-background.log; echo "::endgroup::"
+          fi
 
       - name: Locate APK
         id: apk

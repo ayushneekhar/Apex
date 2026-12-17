@@ -116,7 +116,7 @@ const expoArgs = [
   bundleDir,
 ];
 
-// Reuse the JS bundle captured during the native Gradle build (see
+// Reuse the JS bundle from the native build's single Metro pass (see
 // scripts/ota/export-embed-capture.mjs) instead of running Metro a second time.
 // Falls back to a fresh Metro build if the capture is missing or doesn't match.
 function tryReusePrebuilt(prebuiltDirArg) {
@@ -125,22 +125,20 @@ function tryReusePrebuilt(prebuiltDirArg) {
   }
   const prebuiltDir = resolve(projectRoot, prebuiltDirArg.trim());
   const metaPath = resolve(prebuiltDir, "capture.meta.json");
-  if (!existsSync(metaPath) || !existsSync(resolve(prebuiltDir, bundleName))) {
+  const prebuiltBundleDir = resolve(prebuiltDir, "bundle");
+  if (!existsSync(metaPath) || !existsSync(resolve(prebuiltBundleDir, bundleName))) {
     console.warn(`No captured bundle at ${prebuiltDir}; running Metro instead.`);
     return false;
   }
   const meta = readJson(metaPath);
-  if (meta.platform !== platform || meta.otaVersion !== otaVersion.trim()) {
+  if (meta.status !== "ok" || meta.platform !== platform || meta.otaVersion !== otaVersion.trim()) {
     console.warn(
-      `Captured bundle mismatch (platform=${meta.platform}, otaVersion=${meta.otaVersion}); running Metro instead.`
+      `Captured bundle mismatch (status=${meta.status}, platform=${meta.platform}, otaVersion=${meta.otaVersion}); running Metro instead.`
     );
     return false;
   }
-  cpSync(prebuiltDir, bundleDir, {
-    recursive: true,
-    filter: (src) => resolve(src) !== metaPath,
-  });
-  console.log(`Reused bundle captured during the native build: ${prebuiltDir}`);
+  cpSync(prebuiltBundleDir, bundleDir, { recursive: true });
+  console.log(`Reused bundle captured during the native build: ${prebuiltBundleDir}`);
   return true;
 }
 

@@ -36,8 +36,9 @@ react {
     enableBundleCompression = (findProperty('android.enableBundleCompression') ?: false).toBoolean()
     // Use Expo CLI to bundle the app, this ensures the Metro config
     // works correctly with Expo projects.
-    // CI native releases set APEX_EMBED_CAPTURE_DIR so this single Metro pass also
-    // yields the plain-JS bundle for the matching Nitro OTA (see scripts/ota/export-embed-capture.mjs).
+    // CI native releases set APEX_EMBED_CAPTURE_DIR: Metro then runs once, in the background
+    // before Gradle starts, and both this task and the matching Nitro OTA reuse its output
+    // (see scripts/ota/export-embed-capture.mjs).
     def embedCaptureDir = System.getenv("APEX_EMBED_CAPTURE_DIR")
     cliFile = embedCaptureDir
         ? new File(projectRoot, "scripts/ota/export-embed-capture.mjs")

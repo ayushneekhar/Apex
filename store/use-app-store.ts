@@ -39,6 +39,7 @@ import {
   snapWeightToGymEquipmentKg,
   type GymDetectionResult,
 } from '@/lib/gyms';
+import { getPreviousSets } from '@/lib/exercise-history';
 import { createId } from '@/lib/id';
 import { getCurrentCoordinates } from '@/lib/location';
 import {
@@ -257,24 +258,6 @@ function getTargetWeightKg(workout: Workout, exercise: Workout['exercises'][numb
   return exercise.startWeightKg + exercise.overloadIncrementKg * workout.weeksCompleted;
 }
 
-function getMostRecentWorkoutSession(workout: Workout): Workout['sessions'][number] | null {
-  if (workout.sessions.length === 0) {
-    return null;
-  }
-
-  return workout.sessions.reduce((latestSession, session) =>
-    session.performedAt > latestSession.performedAt ? session : latestSession
-  );
-}
-
-function getSessionSetIdLookupKey(workoutExerciseId: string, setNumber: number): string {
-  return `${workoutExerciseId}:${setNumber}`;
-}
-
-function getSessionSetNameLookupKey(exerciseName: string, setNumber: number): string {
-  return `${exerciseName.trim().toLowerCase()}:${setNumber}`;
-}
-
 /** Warm-ups never hold an exercise open: only working sets count as pending. */
 function isPendingWorkingSet(setEntry: ActiveWorkoutSet): boolean {
   return !setEntry.isWarmup && setEntry.actualReps === 0;
@@ -431,57 +414,14 @@ function buildActiveRestTimer(
   };
 }
 
-function buildSessionSets(workout: Workout): ActiveWorkoutSet[] {
-  const mostRecentSession = getMostRecentWorkoutSession(workout);
-  const lastSessionWeightByExerciseSet = new Map<string, number>();
-  const lastSessionWeightByExerciseNameSet = new Map<string, number>();
-  const lastSessionRepsByExerciseSet = new Map<string, number>();
-  const lastSessionRepsByExerciseNameSet = new Map<string, number>();
-
-  mostRecentSession?.sets.forEach((setEntry) => {
-    if (setEntry.isWarmup) {
-      return;
-    }
-
-    if (Number.isFinite(setEntry.weightKg)) {
-      lastSessionWeightByExerciseSet.set(
-        getSessionSetIdLookupKey(setEntry.workoutExerciseId, setEntry.setNumber),
-        setEntry.weightKg
-      );
-      lastSessionWeightByExerciseNameSet.set(
-        getSessionSetNameLookupKey(setEntry.exerciseName, setEntry.setNumber),
-        setEntry.weightKg
-      );
-    }
-
-    if (!Number.isFinite(setEntry.reps) || setEntry.reps < 0) {
-      return;
-    }
-
-    lastSessionRepsByExerciseSet.set(
-      getSessionSetIdLookupKey(setEntry.workoutExerciseId, setEntry.setNumber),
-      Math.floor(setEntry.reps)
-    );
-    lastSessionRepsByExerciseNameSet.set(
-      getSessionSetNameLookupKey(setEntry.exerciseName, setEntry.setNumber),
-      Math.floor(setEntry.reps)
-    );
-  });
+function buildSessionSets(workout: Workout, workouts: Workout[]): ActiveWorkoutSet[] {
+  const previousSet = getPreviousSets(workouts, workout.exercises.map((exercise) => exercise.name));
 
   return workout.exercises.flatMap((exercise) => {
     const targetWeightKg = getTargetWeightKg(workout, exercise);
 
     return Array.from({ length: exercise.sets }, (_, index) => {
       const setNumber = index + 1;
-      const previousReps =
-        lastSessionRepsByExerciseSet.get(getSessionSetIdLookupKey(exercise.id, setNumber)) ??
-        lastSessionRepsByExerciseNameSet.get(getSessionSetNameLookupKey(exercise.name, setNumber)) ??
-        null;
-      const actualWeightKg =
-        lastSessionWeightByExerciseSet.get(getSessionSetIdLookupKey(exercise.id, setNumber)) ??
-        lastSessionWeightByExerciseNameSet.get(getSessionSetNameLookupKey(exercise.name, setNumber)) ??
-        targetWeightKg;
-
       return {
         id: createId('active_set'),
         workoutExerciseId: exercise.id,
@@ -489,9 +429,8 @@ function buildSessionSets(workout: Workout): ActiveWorkoutSet[] {
         sortOrder: exercise.sortOrder,
         setNumber,
         targetReps: exercise.reps,
-        previousReps,
         targetWeightKg,
-        actualWeightKg,
+        ...previousSet(exercise.name, setNumber, exercise.startWeightKg),
         restSeconds: exercise.restSeconds,
         actualReps: 0,
         supersetExerciseId: exercise.supersetExerciseId,
@@ -500,38 +439,6 @@ function buildSessionSets(workout: Workout): ActiveWorkoutSet[] {
       };
     });
   });
-}
-
-/** Most recent working set logged for an exercise name in any workout. */
-function getLastLoggedSetForExercise(
-  workouts: Workout[],
-  exerciseName: string
-): { weightKg: number; reps: number } | null {
-  const key = exerciseName.trim().toLowerCase();
-  let latest: { weightKg: number; reps: number; performedAt: number } | null = null;
-
-  workouts.forEach((workout) => {
-    workout.sessions.forEach((session) => {
-      if (latest && session.performedAt <= latest.performedAt) {
-        return;
-      }
-
-      const match = session.sets
-        .filter(
-          (setEntry) =>
-            !setEntry.isWarmup &&
-            setEntry.reps > 0 &&
-            setEntry.exerciseName.trim().toLowerCase() === key
-        )
-        .sort((a, b) => b.weightKg - a.weightKg)[0];
-
-      if (match) {
-        latest = { weightKg: match.weightKg, reps: match.reps, performedAt: session.performedAt };
-      }
-    });
-  });
-
-  return latest;
 }
 
 function getMostRecentBodyweightKg(workouts: Workout[]): number | null {
@@ -1582,7 +1489,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       restoredFromAppClose: false,
       currentExerciseId: workout.exercises[0]?.id ?? null,
       restTimer: null,
-      sets: buildSessionSets(workout),
+      sets: buildSessionSets(workout, get().workouts),
       exerciseNotes: {},
     };
 
@@ -1666,30 +1573,33 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       throw new Error('Exercise name is required.');
     }
 
-    const lastSet = getLastLoggedSetForExercise(get().workouts, exerciseName);
-    const startWeightKg = weightKg ?? lastSet?.weightKg ?? 0;
+    const previousSet = getPreviousSets(get().workouts, [exerciseName]);
     const workoutExerciseId = createId('exercise');
     const sortOrder =
       session.sets.reduce((highest, setEntry) => Math.max(highest, setEntry.sortOrder), -1) + 1;
 
     const newSets: ActiveWorkoutSet[] = Array.from(
       { length: Math.max(1, Math.floor(sets)) },
-      (_, index) => ({
-        id: createId('active_set'),
-        workoutExerciseId,
-        exerciseName,
-        sortOrder,
-        setNumber: index + 1,
-        targetReps: Math.max(1, Math.floor(reps)),
-        previousReps: lastSet?.reps ?? null,
-        targetWeightKg: startWeightKg,
-        actualWeightKg: startWeightKg,
-        restSeconds: DEFAULT_REST_SECONDS,
-        actualReps: 0,
-        supersetExerciseId: null,
-        completedAt: null,
-        isWarmup: false,
-      })
+      (_, index) => {
+        const previous = previousSet(exerciseName, index + 1, 0);
+        const startWeightKg = weightKg ?? previous.actualWeightKg;
+        return {
+          id: createId('active_set'),
+          workoutExerciseId,
+          exerciseName,
+          sortOrder,
+          setNumber: index + 1,
+          targetReps: Math.max(1, Math.floor(reps)),
+          previousReps: previous.previousReps,
+          targetWeightKg: startWeightKg,
+          actualWeightKg: startWeightKg,
+          restSeconds: DEFAULT_REST_SECONDS,
+          actualReps: 0,
+          supersetExerciseId: null,
+          completedAt: null,
+          isWarmup: false,
+        };
+      }
     );
 
     const updatedSession = { ...session, sets: [...session.sets, ...newSets] };

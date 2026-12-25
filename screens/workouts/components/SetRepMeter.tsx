@@ -1,18 +1,13 @@
-import { useEffect } from 'react';
 import { View } from 'react-native';
-import Animated, {
-  Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from 'react-native-reanimated';
+import Animated, { cubicBezier, useReducedMotion } from 'react-native-reanimated';
 
 import { AppText } from '@/components/ui/app-text';
 import type { AppTheme } from '@/constants/app-themes';
 
+import { getFillFraction, getFillTranslation } from './set-rep-meter-fill';
 import { styles } from './SetRepMeter.styles';
 
-const FILL_EASING = Easing.bezier(0.2, 0, 0, 1);
+const FILL_EASING = cubicBezier(0.2, 0, 0, 1);
 const FILL_DURATION_MS = 280;
 const SCRUB_FILL_DURATION_MS = 60;
 
@@ -27,18 +22,6 @@ type SetRepMeterProps = {
   /** Faster fill transition during live rep scrubbing. */
   fastTransition?: boolean;
 };
-
-function getFillFraction(actualReps: number, targetReps: number): number {
-  if (actualReps <= 0) {
-    return 0;
-  }
-
-  if (targetReps <= 0) {
-    return 1;
-  }
-
-  return Math.min(actualReps / targetReps, 1);
-}
 
 function SetRepMeterLabels({
   label,
@@ -71,56 +54,53 @@ function SetRepMeterLabels({
 }
 
 /**
- * Vertical rep progress meter. Uses GPU-composited translateY (never layout height)
- * so the accent fill rises from the bottom and counter-translates the inverse
- * labels at 120fps without triggering Yoga layout passes.
+ * Vertical rep progress meter. The accent fill slides up from the bottom while the
+ * inverse labels inside it counter-slide, so text reads correctly on either side of
+ * the edge. Only transforms change, so animating never triggers a Yoga layout pass.
+ *
+ * This uses a CSS transition rather than useAnimatedStyle on purpose. An animated style
+ * keeps its final value outside React, and Reanimated 4.5.1 drops that value unsynced if
+ * JS timers pause (app backgrounded, screen locked) within ~2s of the animation; the next
+ * React commit then restores the old empty fill. With a transition, React always owns the
+ * resting position and Reanimated only animates towards it.
  */
 export function SetRepMeter({ theme, fastTransition = false, ...labelProps }: SetRepMeterProps) {
-  // Kept as a shared value (not React state) so the fill worklet re-runs when
-  // layout settles; a JS closure value could leave the fill stuck at 0.
-  const meterHeight = useSharedValue(0);
-  const fraction = getFillFraction(labelProps.actualReps, labelProps.targetReps);
-  const progress = useSharedValue(fraction);
-
-  useEffect(() => {
-    progress.value = withTiming(fraction, {
-      duration: fastTransition ? SCRUB_FILL_DURATION_MS : FILL_DURATION_MS,
-      easing: FILL_EASING,
-    });
-  }, [fastTransition, fraction, progress]);
-
-  const fillStyle = useAnimatedStyle(() => {
-    const h = meterHeight.value;
-    const offset = (1 - progress.value) * h;
-    return {
-      opacity: h > 0 && progress.value > 0 ? 1 : 0,
-      transform: [{ translateY: offset }],
-    };
-  });
-
-  const inverseLabelsStyle = useAnimatedStyle(() => {
-    const offset = -(1 - progress.value) * meterHeight.value;
-    return {
-      transform: [{ translateY: offset }],
-    };
-  });
+  const reduceMotion = useReducedMotion();
+  const translation = getFillTranslation(
+    getFillFraction(labelProps.actualReps, labelProps.targetReps)
+  );
+  const transition = {
+    transitionProperty: 'transform',
+    transitionDuration: reduceMotion
+      ? 0
+      : fastTransition
+        ? SCRUB_FILL_DURATION_MS
+        : FILL_DURATION_MS,
+    transitionTimingFunction: FILL_EASING,
+  } as const;
 
   return (
-    <View
-      style={styles.meter}
-      onLayout={(event) => {
-        meterHeight.set(event.nativeEvent.layout.height);
-      }}
-    >
+    <View style={styles.meter}>
       <View style={styles.labels}>
         <SetRepMeterLabels {...labelProps} inverse={false} />
       </View>
 
       <Animated.View
         pointerEvents="none"
-        style={[styles.fill, { backgroundColor: theme.palette.accent }, fillStyle]}
+        style={[
+          styles.fill,
+          { backgroundColor: theme.palette.accent, transform: [{ translateY: translation.fill }] },
+          transition,
+        ]}
       >
-        <Animated.View style={[styles.labels, styles.inverseLabels, inverseLabelsStyle]}>
+        <Animated.View
+          style={[
+            styles.labels,
+            styles.inverseLabels,
+            { transform: [{ translateY: translation.inverseLabels }] },
+            transition,
+          ]}
+        >
           <SetRepMeterLabels {...labelProps} inverse />
         </Animated.View>
       </Animated.View>

@@ -1,7 +1,7 @@
 {
   "platform": "ios",
-  "appVersion": "1.1.1+4",
-  "otaVersion": "19",
+  "appVersion": "1.1.2+4",
+  "otaVersion": "26",
   "bundleName": "main.jsbundle",
-  "generatedAt": "2026-12-02T13:34:14.271Z"
+  "generatedAt": "2026-12-25T14:59:53.693Z"
 }

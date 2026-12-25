@@ -1,17 +1,10 @@
 {
-  "version": "19",
+  "version": "26",
   "isSemver": false,
   "targetVersions": {
     "ios": [
-      "1.1.1+4"
+      "1.1.2+4"
     ]
   },
-  "releaseNotes": "Auto OTA from main (fb869db)",
-  "patches": {
-    "13": "patches/13-19.zip",
-    "14": "patches/14-19.zip",
-    "16": "patches/16-19.zip",
-    "17": "patches/17-19.zip",
-    "18": "patches/18-19.zip"
-  }
+  "releaseNotes": "Auto OTA from main (572659c)"
 }

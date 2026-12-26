@@ -93,6 +93,8 @@ async function seedLegacyApexSchema(exec) {
   await exec.execAsync(`
     PRAGMA foreign_keys = ON;
 
+    CREATE TABLE active_workout_session (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+
     CREATE TABLE app_settings (
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL
@@ -483,5 +485,62 @@ describe('Apex agent provenance migration, op application, and undo', () => {
       "SELECT value FROM app_settings WHERE key = 'weight_unit';"
     );
     assert.equal(unitRestored.value, 'kg');
+  });
+
+  it('rejects stale batch undo atomically, including a later user edit to a set', async () => {
+    const { exec } = createSqliteExecutor();
+    await seedLegacyApexSchema(exec);
+    await runAgentProvenanceMigrations(exec);
+    const result = await applyAgentOpsInDb(exec, [
+      { opId: 'edit', batchId: 'batch', type: 'update_session_set', payload: { setId: 'set_user_1', reps: 9 } },
+      { opId: 'units', batchId: 'batch', type: 'update_setting', payload: { key: 'weight_unit', value: 'lb' } },
+    ]);
+    assert.equal(result.appliedCount, 2);
+    await exec.runAsync('UPDATE workout_session_sets SET reps = 11;');
+    await assert.rejects(undoAgentBatchInDb(exec, 'batch'), /since been edited/);
+    assert.equal((await exec.getFirstAsync('SELECT reps FROM workout_session_sets')).reps, 11);
+    assert.equal((await exec.getFirstAsync('SELECT value FROM app_settings')).value, 'lb');
+    assert.ok((await listAgentChangeLogInDb(exec)).every((log) => log.undoneAt === null));
+  });
+
+  it('protects in-progress and completed sessions from cascading deletes', async () => {
+    const { exec } = createSqliteExecutor();
+    await seedLegacyApexSchema(exec);
+    await runAgentProvenanceMigrations(exec);
+    await exec.runAsync('INSERT INTO active_workout_session VALUES (1, ?)', JSON.stringify({ workoutId: 'w_user_1' }));
+    const result = await applyAgentOpsInDb(exec, [
+      { opId: 'delete', type: 'delete_template', payload: { workoutId: 'w_user_1' } },
+      { opId: 'create', type: 'create_template', payload: {
+        id: 'second', name: 'Legs', exercises: [{ name: 'Squat', sets: 3, reps: 5, startWeightKg: 75 }],
+      } },
+    ]);
+    assert.match(result.acks[0].error, /active workout/);
+    assert.equal(result.appliedCount, 1);
+    await exec.runAsync("INSERT INTO workout_sessions (id, workout_id, performed_at) VALUES ('new', 'second', 1)");
+    await assert.rejects(undoAgentChangeInDb(exec, result.acks[1].result.changeId), /logged sessions/);
+    assert.equal((await exec.getFirstAsync('SELECT count(*) AS count FROM workout_sessions')).count, 2);
+  });
+
+  it('rolls back restoration when an ID has been reused by a different session', async () => {
+    const { exec } = createSqliteExecutor();
+    await seedLegacyApexSchema(exec);
+    await runAgentProvenanceMigrations(exec);
+    const result = await applyAgentOpsInDb(exec, [
+      { opId: 'remove', type: 'delete_session', payload: { sessionId: 's_user_1' } },
+    ]);
+    await exec.runAsync("INSERT INTO workout_sessions (id, workout_id, performed_at) VALUES ('s_user_1', 'w_user_1', 42)");
+    await assert.rejects(undoAgentChangeInDb(exec, result.acks[0].result.changeId), /UNIQUE/);
+    assert.equal((await exec.getFirstAsync('SELECT performed_at FROM workout_sessions')).performed_at, 42);
+  });
+
+  it('leaves a busy transaction unacknowledged for a safe retry', async () => {
+    const { exec } = createSqliteExecutor();
+    await seedLegacyApexSchema(exec);
+    await runAgentProvenanceMigrations(exec);
+    const ops = [{ opId: 'retry', type: 'update_setting', payload: { key: 'weight_unit', value: 'lb' } }];
+    const busy = { ...exec, async withTransactionAsync() { throw new Error('database is locked'); } };
+    await assert.rejects(applyAgentOpsInDb(busy, ops), /locked/);
+    assert.equal((await applyAgentOpsInDb(exec, ops)).appliedCount, 1);
+    assert.equal((await applyAgentOpsInDb(exec, ops)).skippedDuplicateCount, 1);
   });
 });

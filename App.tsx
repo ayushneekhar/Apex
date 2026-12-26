@@ -54,16 +54,6 @@ import {
   reloadNitroOtaApp,
   subscribeNitroOtaRollbacks,
 } from "@/lib/nitro-ota";
-import AgentChangesScreen from "@/screens/AgentChangesScreen";
-import AnalyticsScreen from "@/screens/AnalyticsScreen";
-import GymEditorScreen from "@/screens/GymEditorScreen";
-import GymsScreen from "@/screens/GymsScreen";
-import HistoryScreen from "@/screens/HistoryScreen";
-import SessionDetailScreen from "@/screens/SessionDetailScreen";
-import SettingsScreen from "@/screens/SettingsScreen";
-import WorkoutSummaryScreen from "@/screens/WorkoutSummaryScreen";
-import WorkoutTemplateCreatorScreen from "@/screens/WorkoutTemplateCreatorScreen";
-import WorkoutTemplateEditorScreen from "@/screens/WorkoutTemplateEditorScreen";
 import WorkoutsScreen from "@/screens/WorkoutsScreen";
 import { useAppStore } from "@/store/use-app-store";
 import type { RootStackParamList } from "@/types/navigation";
@@ -73,28 +63,43 @@ void SplashScreen.preventAutoHideAsync();
 const Tab = createBottomTabNavigator();
 const RootStack = createNativeStackNavigator<RootStackParamList>();
 
+// Let React Navigation load secondary screens on first visit. Keep Metro's
+// literal requires so the app still works offline and with OTA bundles.
+/* eslint-disable @typescript-eslint/no-require-imports */
+const getAgentChangesScreen = () => (require("@/screens/AgentChangesScreen") as typeof import("@/screens/AgentChangesScreen")).default;
+const getAnalyticsScreen = () => (require("@/screens/AnalyticsScreen") as typeof import("@/screens/AnalyticsScreen")).default;
+const getGymEditorScreen = () => (require("@/screens/GymEditorScreen") as typeof import("@/screens/GymEditorScreen")).default;
+const getGymsScreen = () => (require("@/screens/GymsScreen") as typeof import("@/screens/GymsScreen")).default;
+const getHistoryScreen = () => (require("@/screens/HistoryScreen") as typeof import("@/screens/HistoryScreen")).default;
+const getSessionDetailScreen = () => (require("@/screens/SessionDetailScreen") as typeof import("@/screens/SessionDetailScreen")).default;
+const getSettingsScreen = () => (require("@/screens/SettingsScreen") as typeof import("@/screens/SettingsScreen")).default;
+const getWorkoutSummaryScreen = () => (require("@/screens/WorkoutSummaryScreen") as typeof import("@/screens/WorkoutSummaryScreen")).default;
+const getWorkoutTemplateCreatorScreen = () => (require("@/screens/WorkoutTemplateCreatorScreen") as typeof import("@/screens/WorkoutTemplateCreatorScreen")).default;
+const getWorkoutTemplateEditorScreen = () => (require("@/screens/WorkoutTemplateEditorScreen") as typeof import("@/screens/WorkoutTemplateEditorScreen")).default;
+/* eslint-enable @typescript-eslint/no-require-imports */
+
 const APP_TABS = [
   {
     name: "Workouts",
-    component: WorkoutsScreen,
+    getComponent: () => WorkoutsScreen,
     iconName: "barbell-outline" as const,
     hapticOnPress: false,
   },
   {
     name: "History",
-    component: HistoryScreen,
+    getComponent: getHistoryScreen,
     iconName: "time-outline" as const,
     hapticOnPress: true,
   },
   {
     name: "Analytics",
-    component: AnalyticsScreen,
+    getComponent: getAnalyticsScreen,
     iconName: "stats-chart-outline" as const,
     hapticOnPress: true,
   },
   {
     name: "Settings",
-    component: SettingsScreen,
+    getComponent: getSettingsScreen,
     iconName: "settings-outline" as const,
     hapticOnPress: true,
   },
@@ -162,7 +167,7 @@ function RootTabsScreen() {
           <Tab.Screen
             key={screen.name}
             name={screen.name}
-            component={screen.component}
+            getComponent={screen.getComponent}
             listeners={
               screen.hapticOnPress
                 ? {
@@ -393,11 +398,11 @@ export default function App() {
               <RootStack.Screen name="Tabs" component={RootTabsScreen} />
               <RootStack.Screen
                 name="SessionDetails"
-                component={SessionDetailScreen}
+                getComponent={getSessionDetailScreen}
               />
               <RootStack.Screen
                 name="WorkoutSummary"
-                component={WorkoutSummaryScreen}
+                getComponent={getWorkoutSummaryScreen}
                 options={{
                   animation: "fade_from_bottom",
                   gestureEnabled: false,
@@ -405,23 +410,23 @@ export default function App() {
               />
               <RootStack.Screen
                 name="WorkoutTemplateCreator"
-                component={WorkoutTemplateCreatorScreen}
+                getComponent={getWorkoutTemplateCreatorScreen}
               />
               <RootStack.Screen
                 name="WorkoutTemplateEditor"
-                component={WorkoutTemplateEditorScreen}
+                getComponent={getWorkoutTemplateEditorScreen}
               />
               <RootStack.Screen
                 name="AgentChanges"
-                component={AgentChangesScreen}
+                getComponent={getAgentChangesScreen}
               />
               <RootStack.Screen
                 name="Gyms"
-                component={GymsScreen}
+                getComponent={getGymsScreen}
               />
               <RootStack.Screen
                 name="GymEditor"
-                component={GymEditorScreen}
+                getComponent={getGymEditorScreen}
               />
             </RootStack.Navigator>
           </NavigationContainer>

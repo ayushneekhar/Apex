@@ -37,6 +37,7 @@ export function ActiveSessionOverlay({
 
   return (
     <Animated.View
+      pointerEvents={controller.mutating ? 'none' : 'auto'}
       entering={SlideInRight.duration(280).easing(Easing.out(Easing.cubic))}
       exiting={SlideOutRight.duration(220).easing(Easing.in(Easing.cubic))}
       style={[

@@ -4,13 +4,13 @@ import {
   FileSystemUploadType,
 } from 'expo-file-system/legacy';
 import * as SecureStore from 'expo-secure-store';
-import { gzipSync } from 'fflate';
+import { Gzip } from 'fflate';
 
 import {
   applyAgentOps,
   deleteAppSetting,
   exportDatabaseBackupBytes,
-  getAppSetting,
+  getAppSettings,
   setAppSetting,
 } from '@/lib/database';
 import { getBinaryAppVersion } from '@/lib/nitro-ota';
@@ -85,6 +85,7 @@ export const DEFAULT_SERVER_SYNC_CONFIG: ServerSyncConfig = {
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let inFlightPromise: Promise<ServerSyncResult> | null = null;
 let rerunRequested = false;
+let queuedManualSync: Promise<ServerSyncResult> | null = null;
 let mutationVersion = 0;
 let lastForegroundCheckAt = 0;
 let lastAppliedOpsCount = 0;
@@ -95,16 +96,47 @@ let tempFilesSwept = false;
 const statusListeners = new Set<StatusListener>();
 const dataChangedListeners = new Set<DataChangedListener>();
 
+// Give gestures and timer updates a turn between chunks on the RN JS thread.
+const SNAPSHOT_CHUNK_SIZE = 64 * 1024;
+const yieldToUi = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+async function compressSnapshot(bytes: Uint8Array): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const stream = new Gzip({ level: 3 }, (chunk) => {
+    chunks.push(chunk);
+    size += chunk.length;
+  });
+  for (let offset = 0; offset < bytes.length; offset += SNAPSHOT_CHUNK_SIZE) {
+    if (offset > 0) await yieldToUi();
+    const end = Math.min(offset + SNAPSHOT_CHUNK_SIZE, bytes.length);
+    stream.push(bytes.subarray(offset, end), end === bytes.length);
+  }
+  if (!size || size >= bytes.length) return bytes;
+  const result = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return result;
+}
+
 /** Fast deterministic 64-bit FNV-1a + length fingerprint for pre-upload change detection. */
-function fingerprintBytes(bytes: Uint8Array): string {
+async function fingerprintBytes(bytes: Uint8Array): Promise<string> {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    h1 ^= b;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= b ^ (i & 0xff);
-    h2 = Math.imul(h2, 0x01000193);
+  const stride = 8 * SNAPSHOT_CHUNK_SIZE;
+  for (let offset = 0; offset < bytes.length; offset += stride) {
+    if (offset > 0) await yieldToUi();
+    const end = Math.min(offset + stride, bytes.length);
+    for (let i = offset; i < end; i += 1) {
+      const b = bytes[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= b ^ (i & 0xff);
+      h2 = Math.imul(h2, 0x01000193);
+    }
   }
   return `${bytes.length}:${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
     .toString(16)
@@ -200,11 +232,12 @@ export async function saveServerSyncConfig(config: ServerSyncConfig): Promise<Se
 
 export async function loadServerSyncStatus(): Promise<ServerSyncStatus> {
   try {
-    const [dirtyRaw, lastSuccessRaw, lastErrorRaw] = await Promise.all([
-      getAppSetting(SETTING_KEY_DIRTY),
-      getAppSetting(SETTING_KEY_LAST_SUCCESS_AT),
-      getAppSetting(SETTING_KEY_LAST_ERROR),
+    const settings = await getAppSettings([
+      SETTING_KEY_DIRTY, SETTING_KEY_LAST_SUCCESS_AT, SETTING_KEY_LAST_ERROR,
     ]);
+    const dirtyRaw = settings.get(SETTING_KEY_DIRTY);
+    const lastSuccessRaw = settings.get(SETTING_KEY_LAST_SUCCESS_AT) ?? null;
+    const lastErrorRaw = settings.get(SETTING_KEY_LAST_ERROR);
 
     const parsedLastSuccess =
       lastSuccessRaw !== null ? Number.parseInt(lastSuccessRaw, 10) : Number.NaN;
@@ -290,10 +323,19 @@ async function recordSyncSuccess(clearDirty: boolean, syncedHash?: string): Prom
   }
 }
 
-async function recordSyncError(message: string): Promise<void> {
+class SyncHttpError extends Error {
+  constructor(readonly status: number, body: string) {
+    super(extractResponseErrorMessage(status, body));
+  }
+}
+
+async function recordSyncError(message: string, retryable = false): Promise<void> {
   const stepIndex = Math.min(consecutiveFailures, OFFLINE_BACKOFF_STEPS_MS.length - 1);
   consecutiveFailures += 1;
   nextAllowedAutoSyncAt = Date.now() + OFFLINE_BACKOFF_STEPS_MS[stepIndex];
+  if (retryable && consecutiveFailures <= OFFLINE_BACKOFF_STEPS_MS.length) {
+    scheduleAutoSync();
+  }
   try {
     await Promise.all([
       setAppSetting(SETTING_KEY_LAST_ERROR, message),
@@ -357,17 +399,18 @@ async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number
-): Promise<Response> {
+): Promise<{ status: number; ok: boolean; body: string }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
   }, timeoutMs);
 
   try {
-    return await fetch(url, {
+    const response = await fetch(url, {
       ...init,
       signal: controller.signal,
     });
+    return { status: response.status, ok: response.ok, body: await response.text() };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -391,8 +434,13 @@ async function ackOpsOnServer(config: ServerSyncConfig, acks: AgentOpAck[]): Pro
   );
 
   if (!response.ok) {
-    const bodyText = await response.text().catch(() => '');
-    throw new Error(extractResponseErrorMessage(response.status, bodyText));
+    throw new SyncHttpError(response.status, response.body);
+  }
+  if (response.body.trim()) {
+    const payload = JSON.parse(response.body) as OpsFetchResponsePayload;
+    if (payload?.ok !== true) {
+      throw new Error(typeof payload?.error === 'string' ? payload.error : 'Server did not confirm pending ops.');
+    }
   }
 }
 
@@ -415,9 +463,9 @@ async function pullAndApplyPendingOps(config: ServerSyncConfig): Promise<{
     return { appliedCount: 0, errorCount: 0, hadOps: false };
   }
 
-  const bodyText = await response.text();
+  const bodyText = response.body;
   if (!response.ok) {
-    throw new Error(extractResponseErrorMessage(response.status, bodyText));
+    throw new SyncHttpError(response.status, bodyText);
   }
 
   let payload: OpsFetchResponsePayload;
@@ -427,18 +475,30 @@ async function pullAndApplyPendingOps(config: ServerSyncConfig): Promise<{
     throw new Error('Server returned invalid JSON for pending ops.');
   }
 
-  const rawOps = Array.isArray(payload.ops) ? (payload.ops as AgentOp[]) : [];
+  if (payload?.ok === false || !Array.isArray(payload?.ops)) {
+    throw new Error(typeof payload?.error === 'string' ? payload.error : 'Invalid pending ops response.');
+  }
+  const rawOps = payload.ops as AgentOp[];
+  if (rawOps.some((op) => typeof op?.opId !== 'string' || !op.opId.trim())) {
+    throw new Error('Missing operation ID in pending ops response.');
+  }
   if (rawOps.length === 0) {
     return { appliedCount: 0, errorCount: 0, hadOps: false };
   }
 
-  const result = await applyAgentOps(rawOps);
-  await ackOpsOnServer(config, result.acks);
-
+  // Commit the dirty flag before acknowledging. On process death the next
+  // foreground sync can still upload even if the queue is already empty.
+  await setAppSetting(SETTING_KEY_DIRTY, '1');
+  const result = await applyAgentOps(rawOps).catch(async (error) => {
+    // Each op commits independently, so earlier rows may already be visible.
+    await notifyDataChanged();
+    throw error;
+  });
   if (result.appliedCount > 0) {
     lastAppliedOpsCount = result.appliedCount;
     await notifyDataChanged();
   }
+  await ackOpsOnServer(config, result.acks);
 
   return {
     appliedCount: result.appliedCount,
@@ -528,7 +588,7 @@ async function syncOnce(
     const opsResult = await pullAndApplyPendingOps(config);
 
     // If this was a clean foreground check and no ops were applied, skip uploading the DB snapshot
-    if (!options.uploadIfClean && opsResult.appliedCount === 0 && opsResult.errorCount === 0) {
+    if (!options.uploadIfClean && !opsResult.hadOps) {
       return {
         ok: true,
         receivedAt: new Date().toISOString(),
@@ -541,14 +601,11 @@ async function syncOnce(
     // Step 2: Serialize SQLite snapshot and skip upload if identical to last synced hash
     const bytes = await exportDatabaseBackupBytes();
     const byteLength = bytes.byteLength;
-    const currentHash = fingerprintBytes(bytes);
+    const currentHash = await fingerprintBytes(bytes);
 
     if (!options.forceUpload && opsResult.appliedCount === 0) {
-      const [lastSyncedHash, lastSuccessRaw] = await Promise.all([
-        getAppSetting(SETTING_KEY_LAST_SYNCED_HASH),
-        getAppSetting(SETTING_KEY_LAST_SUCCESS_AT),
-      ]);
-      if (lastSyncedHash === currentHash && lastSuccessRaw !== null) {
+      const settings = await getAppSettings([SETTING_KEY_LAST_SYNCED_HASH, SETTING_KEY_LAST_SUCCESS_AT]);
+      if (settings.get(SETTING_KEY_LAST_SYNCED_HASH) === currentHash && settings.has(SETTING_KEY_LAST_SUCCESS_AT)) {
         await recordSyncSuccess(mutationVersion === startVersion, currentHash);
         return {
           ok: true,
@@ -564,7 +621,7 @@ async function syncOnce(
     let uploadBytes: Uint8Array = bytes;
     let useGzip = false;
     try {
-      const compressed = gzipSync(bytes, { level: 6 });
+      const compressed = await compressSnapshot(bytes);
       if (compressed.byteLength < bytes.byteLength) {
         uploadBytes = compressed;
         useGzip = true;
@@ -587,14 +644,12 @@ async function syncOnce(
 
     if (!response) {
       const error = timedOut ? 'Sync request timed out.' : 'Sync upload was cancelled.';
-      await recordSyncError(error);
+      await recordSyncError(error, true);
       return { ok: false, error };
     }
 
     if (response.status < 200 || response.status >= 300) {
-      const error = extractResponseErrorMessage(response.status, response.body);
-      await recordSyncError(error);
-      return { ok: false, error };
+      throw new SyncHttpError(response.status, response.body);
     }
 
     let payload: ServerSyncResponsePayload;
@@ -633,7 +688,9 @@ async function syncOnce(
   } catch (error) {
     const isAbort = error instanceof Error && error.name === 'AbortError';
     const message = getErrorMessage(error, timedOut || isAbort);
-    await recordSyncError(message);
+    const retryable = !(error instanceof SyncHttpError) || error.status >= 500 ||
+      error.status === 408 || error.status === 429;
+    await recordSyncError(message, retryable);
     return { ok: false, error: message };
   }
 }
@@ -644,12 +701,14 @@ function executeSyncWithGuard(
   forceUpload = false
 ): Promise<ServerSyncResult> {
   if (inFlightPromise) {
-    if (requireEnabled) {
-      rerunRequested = true;
-    }
+    if (uploadIfClean) rerunRequested = true;
     return inFlightPromise;
   }
 
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
   const run = (async (): Promise<ServerSyncResult> => {
     try {
       const config = await loadServerSyncConfig();
@@ -674,48 +733,46 @@ function executeSyncWithGuard(
 
     if (rerunRequested) {
       rerunRequested = false;
-      void executeSyncWithGuard(true, true, false);
+      scheduleAutoSync();
     }
   });
 
   return run;
 }
 
-export async function syncNow(): Promise<ServerSyncResult> {
-  consecutiveFailures = 0;
-  nextAllowedAutoSyncAt = 0;
-
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
-  }
-
-  if (inFlightPromise) {
-    rerunRequested = true;
-    return inFlightPromise;
-  }
-
-  return executeSyncWithGuard(false, true, true);
+export function syncNow(): Promise<ServerSyncResult> {
+  if (queuedManualSync) return queuedManualSync;
+  const forceSync = () => {
+    consecutiveFailures = 0;
+    nextAllowedAutoSyncAt = 0;
+    return executeSyncWithGuard(false, true, true);
+  };
+  // A foreground poll may be pull-only. A manual caller must await its
+  // own forced upload, even when auto-sync is disabled.
+  if (!inFlightPromise) return forceSync();
+  queuedManualSync = inFlightPromise.then(forceSync).finally(() => {
+    queuedManualSync = null;
+  });
+  return queuedManualSync;
 }
 
-export function requestSync(): void {
-  mutationVersion += 1;
-  void setDirtyFlag(true);
-
-  if (inFlightPromise) {
-    rerunRequested = true;
-    return;
-  }
-
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-  }
-
+function scheduleAutoSync(): void {
+  if (debounceTimer) clearTimeout(debounceTimer);
   const delayMs = Math.max(SYNC_DEBOUNCE_MS, nextAllowedAutoSyncAt - Date.now());
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     void executeSyncWithGuard(true, true, false);
   }, delayMs);
+}
+
+export function requestSync(): void {
+  mutationVersion += 1;
+  void setDirtyFlag(true);
+  if (inFlightPromise) {
+    rerunRequested = true;
+  } else {
+    scheduleAutoSync();
+  }
 }
 
 export async function syncOnForegroundIfNeeded(): Promise<void> {

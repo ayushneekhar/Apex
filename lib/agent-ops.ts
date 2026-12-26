@@ -382,7 +382,7 @@ async function insertExercisesWithSupersets(
 async function insertWorkoutRowExact(db: SqliteExecutor, row: DbWorkoutRow): Promise<void> {
   await db.runAsync(
     `
-      INSERT OR REPLACE INTO workouts (
+      INSERT INTO workouts (
         id, name, template_order, created_at, weeks_completed, archived_at,
         source, agent_name, agent_modified_at
       )
@@ -403,7 +403,7 @@ async function insertWorkoutRowExact(db: SqliteExecutor, row: DbWorkoutRow): Pro
 async function insertExerciseRowExact(db: SqliteExecutor, row: DbExerciseRow): Promise<void> {
   await db.runAsync(
     `
-      INSERT OR REPLACE INTO workout_exercises (
+      INSERT INTO workout_exercises (
         id, workout_id, name, sets, reps, rest_seconds,
         start_weight_kg, overload_increment_kg, sort_order,
         superset_with_exercise_id, source, agent_name, agent_modified_at
@@ -429,7 +429,7 @@ async function insertExerciseRowExact(db: SqliteExecutor, row: DbExerciseRow): P
 async function insertSessionRowExact(db: SqliteExecutor, row: DbSessionRow): Promise<void> {
   await db.runAsync(
     `
-      INSERT OR REPLACE INTO workout_sessions (
+      INSERT INTO workout_sessions (
         id, workout_id, performed_at, duration_ms, bodyweight_kg,
         gym_id, location_name, latitude, longitude,
         source, agent_name, agent_modified_at
@@ -454,7 +454,7 @@ async function insertSessionRowExact(db: SqliteExecutor, row: DbSessionRow): Pro
 async function insertSetRowExact(db: SqliteExecutor, row: DbSetRow): Promise<void> {
   await db.runAsync(
     `
-      INSERT OR REPLACE INTO workout_session_sets (
+      INSERT INTO workout_session_sets (
         id, session_id, workout_exercise_id, exercise_name, set_number,
         reps, weight_kg, is_warmup, source, agent_name, agent_modified_at
       )
@@ -477,7 +477,7 @@ async function insertSetRowExact(db: SqliteExecutor, row: DbSetRow): Promise<voi
 async function insertNoteRowExact(db: SqliteExecutor, row: DbNoteRow): Promise<void> {
   await db.runAsync(
     `
-      INSERT OR REPLACE INTO workout_session_exercise_notes (
+      INSERT INTO workout_session_exercise_notes (
         id, session_id, workout_exercise_id, exercise_name, note,
         source, agent_name, agent_modified_at
       )
@@ -533,6 +533,74 @@ async function recordChangeLog(
   return changeId;
 }
 
+async function assertTemplateInactive(db: SqliteExecutor, workoutId: string): Promise<void> {
+  const active = await db.getFirstAsync<{ payload: string }>(
+    'SELECT payload FROM active_workout_session WHERE id = 1;'
+  );
+  if (active && JSON.parse(active.payload)?.workoutId === workoutId) {
+    throw new Error('Finish or discard the active workout before deleting its template.');
+  }
+}
+
+// Compare only fields recorded by this version of the snapshot. Older backups
+// may lack newer columns, and SQLite makes no promises about child row order.
+function assertUnchanged(expected: unknown, current: unknown): void {
+  if (expected && current && typeof expected === 'object' && typeof current === 'object' &&
+      Object.entries(expected).every(([key, value]) =>
+        (current as Record<string, unknown>)[key] === value
+      )) {
+    return;
+  }
+  throw new Error('Cannot undo this change because the data has since been edited or deleted.');
+}
+
+async function checkUndoSnapshot(
+  db: SqliteExecutor,
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null
+): Promise<void> {
+  if (!after) return;
+  const workout = (after.workout ?? before?.workout) as DbWorkoutRow | undefined;
+  const session = after.session as DbSessionRow | undefined;
+  for (const [field, table] of [
+    ['workout', 'workouts'], ['session', 'workout_sessions'], ['exercise', 'workout_exercises'],
+    ['set', 'workout_session_sets'], ['note', 'workout_session_exercise_notes'],
+  ] as const) {
+    const expected = after[field] as { id: string } | undefined;
+    if (expected) {
+      assertUnchanged(expected, await db.getFirstAsync(`SELECT * FROM ${table} WHERE id = ?;`, expected.id));
+    }
+  }
+  for (const [field, table, column, parent] of [
+    ['exercises', 'workout_exercises', 'workout_id', workout],
+    ['sets', 'workout_session_sets', 'session_id', session],
+    ['notes', 'workout_session_exercise_notes', 'session_id', session],
+  ] as const) {
+    if (!parent || !Array.isArray(after[field])) continue;
+    const rows = await db.getAllAsync<{ id: string }>(
+      `SELECT * FROM ${table} WHERE ${column} = ?;`, parent.id
+    );
+    const byId = new Map(rows.map((item) => [item.id, item]));
+    const expected = after[field] as { id: string }[];
+    if (rows.length !== expected.length) {
+      throw new Error('Cannot undo this change because items have been added or removed.');
+    }
+    for (const item of expected) assertUnchanged(item, byId.get(item.id));
+  }
+  if (typeof after.key === 'string') {
+    assertUnchanged(after, await db.getFirstAsync('SELECT key, value FROM app_settings WHERE key = ?;', after.key));
+  }
+  if (Array.isArray(after.workoutIds)) {
+    const active = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM workouts WHERE archived_at IS NULL ORDER BY template_order;'
+    );
+    if (active.length !== after.workoutIds.length ||
+        after.workoutIds.some((id, index) => id !== active[index].id)) {
+      throw new Error('Cannot undo this change because the template order has changed.');
+    }
+  }
+}
+
 async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, now: number): Promise<void> {
   if (row.undone_at !== null) {
     return;
@@ -541,10 +609,16 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
   const before = row.before_json ? (JSON.parse(row.before_json) as Record<string, unknown>) : null;
   const after = row.after_json ? (JSON.parse(row.after_json) as Record<string, unknown>) : null;
 
+  await checkUndoSnapshot(db, before, after);
+
   switch (row.op_type) {
     case 'create_template': {
       const workout = after?.workout as DbWorkoutRow | undefined;
       if (workout?.id) {
+        await assertTemplateInactive(db, workout.id);
+        if (await db.getFirstAsync('SELECT 1 FROM workout_sessions WHERE workout_id = ? LIMIT 1;', workout.id)) {
+          throw new Error('Cannot remove a template with logged sessions. Archive it instead.');
+        }
         await db.runAsync('DELETE FROM workouts WHERE id = ?;', workout.id);
       }
       await normalizeActiveTemplateOrders(db);
@@ -664,7 +738,10 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
         await db.runAsync('DELETE FROM workout_exercises WHERE id = ?;', added.id);
       }
       if (prevPartner) {
-        await insertExerciseRowExact(db, prevPartner);
+        await db.runAsync(
+          'UPDATE workout_exercises SET superset_with_exercise_id = ?, agent_name = ?, agent_modified_at = ? WHERE id = ?;',
+          prevPartner.superset_with_exercise_id, prevPartner.agent_name, prevPartner.agent_modified_at, prevPartner.id
+        );
       }
       if (prevWorkout) {
         await db.runAsync(
@@ -681,6 +758,9 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
     case 'update_template_exercise': {
       const prevExercises = (before?.exercises as DbExerciseRow[] | undefined) ?? [];
       const prevWorkout = before?.workout as DbWorkoutRow | undefined;
+      if (prevWorkout) {
+        await db.runAsync('DELETE FROM workout_exercises WHERE workout_id = ?;', prevWorkout.id);
+      }
       for (const ex of prevExercises) {
         await insertExerciseRowExact(db, ex);
       }
@@ -848,6 +928,7 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
       const prevSet = before?.set as DbSetRow | undefined;
       const prevSession = before?.session as DbSessionRow | undefined;
       if (prevSet) {
+        await db.runAsync('DELETE FROM workout_session_sets WHERE id = ?;', prevSet.id);
         await insertSetRowExact(db, prevSet);
       }
       if (prevSession) {
@@ -891,6 +972,7 @@ async function revertSingleChangeInTx(db: SqliteExecutor, row: DbChangeLogRow, n
       const afterNote = after?.note as DbNoteRow | undefined;
       const prevSession = before?.session as DbSessionRow | undefined;
       if (prevNote) {
+        await db.runAsync('DELETE FROM workout_session_exercise_notes WHERE id = ?;', prevNote.id);
         await insertNoteRowExact(db, prevNote);
       } else if (afterNote?.id) {
         await db.runAsync('DELETE FROM workout_session_exercise_notes WHERE id = ?;', afterNote.id);
@@ -1358,6 +1440,7 @@ async function executeOpInTx(
       if (workoutId === QUICK_WORKOUT_ID) {
         throw new Error(`Cannot delete reserved template '${QUICK_WORKOUT_ID}'.`);
       }
+      await assertTemplateInactive(db, workoutId);
       const beforeWorkout = await db.getFirstAsync<DbWorkoutRow>(
         'SELECT * FROM workouts WHERE id = ?;',
         workoutId
@@ -1373,20 +1456,14 @@ async function executeOpInTx(
         'SELECT * FROM workout_sessions WHERE workout_id = ?;',
         workoutId
       );
-      const sessionIds = beforeSessions.map((s) => s.id);
-      let beforeSets: DbSetRow[] = [];
-      let beforeNotes: DbNoteRow[] = [];
-      if (sessionIds.length > 0) {
-        const ph = sessionIds.map(() => '?').join(',');
-        beforeSets = await db.getAllAsync<DbSetRow>(
-          `SELECT * FROM workout_session_sets WHERE session_id IN (${ph});`,
-          ...sessionIds
-        );
-        beforeNotes = await db.getAllAsync<DbNoteRow>(
-          `SELECT * FROM workout_session_exercise_notes WHERE session_id IN (${ph});`,
-          ...sessionIds
-        );
-      }
+      const beforeSets = await db.getAllAsync<DbSetRow>(
+        `SELECT * FROM workout_session_sets WHERE session_id IN
+          (SELECT id FROM workout_sessions WHERE workout_id = ?);`, workoutId
+      );
+      const beforeNotes = await db.getAllAsync<DbNoteRow>(
+        `SELECT * FROM workout_session_exercise_notes WHERE session_id IN
+          (SELECT id FROM workout_sessions WHERE workout_id = ?);`, workoutId
+      );
 
       await db.runAsync('DELETE FROM workouts WHERE id = ?;', workoutId);
       await normalizeActiveTemplateOrders(db);
@@ -1434,6 +1511,7 @@ async function executeOpInTx(
       }
 
       const requestedSet = new Set(requestedIds);
+      if (requestedSet.size !== requestedIds.length) throw new Error('Duplicate IDs in reorder request.');
       const finalOrder = [
         ...requestedIds,
         ...activeWorkouts.filter((w) => !requestedSet.has(w.id)).map((w) => w.id),
@@ -1585,7 +1663,10 @@ async function executeOpInTx(
         entityId: exId,
         summary: `Added "${name}" (${sets}×${reps}) to "${beforeWorkout.name}"`,
         beforeObj: { workout: beforeWorkout, partner: partnerBefore },
-        afterObj: { exercise: createdEx },
+        afterObj: {
+          exercise: createdEx,
+          exercises: await db.getAllAsync<DbExerciseRow>('SELECT * FROM workout_exercises WHERE workout_id = ?;', workoutId),
+        },
         createdAt: now,
       });
 
@@ -1766,7 +1847,9 @@ async function executeOpInTx(
         entityId: exerciseId,
         summary: `Removed "${target.name}" from "${beforeWorkout.name}"`,
         beforeObj: { workout: beforeWorkout, exercises: beforeExercises },
-        afterObj: null,
+        afterObj: {
+          exercises: await db.getAllAsync<DbExerciseRow>('SELECT * FROM workout_exercises WHERE workout_id = ?;', workoutId),
+        },
         createdAt: now,
       });
 
@@ -1798,6 +1881,7 @@ async function executeOpInTx(
         }
       }
       const reqSet = new Set(requestedIds);
+      if (reqSet.size !== requestedIds.length) throw new Error('Duplicate IDs in reorder request.');
       const finalOrder = [
         ...requestedIds,
         ...beforeExercises.filter((e) => !reqSet.has(e.id)).map((e) => e.id),
@@ -2817,12 +2901,17 @@ export async function applyAgentOpsInDb(
         appliedAt: now,
       });
     } catch (error) {
+      // A busy WAL snapshot or an I/O failure is retryable. Never persist a
+      // permanent negative acknowledgement for a transient database failure.
+      if (error instanceof Error && /SQLITE_(BUSY|LOCKED|IOERR|FULL)|database (?:table )?is locked|disk I\/O error|disk is full/i.test(error.message)) {
+        throw error;
+      }
       const errMsg = error instanceof Error && error.message.trim().length > 0
         ? error.message.trim()
         : 'Failed to apply agent op.';
       await db.runAsync(
         `
-          INSERT OR REPLACE INTO agent_applied_ops (
+          INSERT INTO agent_applied_ops (
             op_id, op_type, agent_name, batch_id, status, error, result_json, applied_at
           )
           VALUES (?, ?, ?, ?, 'error', ?, NULL, ?);

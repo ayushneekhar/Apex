@@ -180,11 +180,14 @@ function errorMessage(error: unknown): string {
 let pendingSessionToSave: ActiveWorkoutSession | null = null;
 let activeSessionSaveLoop: Promise<void> | null = null;
 let sessionSaveGeneration = 0;
+let finishingSessionStartedAt: number | null = null;
 
 function enqueueActiveSessionSave(
   session: ActiveWorkoutSession,
   onError?: (error: unknown) => void
 ): Promise<void> {
+  // A late GPS fix must not recreate a draft after Finish has committed.
+  if (session.startedAt === finishingSessionStartedAt) return Promise.resolve();
   pendingSessionToSave = session;
   const gen = sessionSaveGeneration;
 
@@ -216,7 +219,11 @@ async function clearQueuedActiveSession(): Promise<void> {
   await clearActiveWorkoutSession();
 }
 
-let detectGymInFlight: Promise<GymDetectionResult> | null = null;
+type GymRequest = {
+  sessionStartedAt?: number;
+  explicit: boolean;
+};
+let detectGymInFlight: { request: GymRequest; result: Promise<GymDetectionResult> } | null = null;
 
 function sortWorkoutsByOrder(workouts: Workout[]): Workout[] {
   return [...workouts].sort((a, b) => {
@@ -394,6 +401,21 @@ function getRestTimerExerciseName(
   );
 
   return nextExerciseName ?? completedSet.exerciseName;
+}
+
+function replaceRestAlarm(previous: ActiveRestTimer | null, next: ActiveRestTimer | null) {
+  if (previous?.notificationId === next?.notificationId) return;
+  // Both APIs enqueue synchronously on the same notification chain. Awaiting
+  // cancel here would let a second tap enqueue its cancel before this schedule.
+  if (previous) void cancelScheduledNotification(previous.notificationId).catch(() => undefined);
+  if (next) void scheduleRestCompleteNotification(next).catch(() => undefined);
+}
+
+function retainRestTimer(session: ActiveWorkoutSession, sets: ActiveWorkoutSet[]) {
+  const timer = session.restTimer;
+  return timer && sets.some((entry) => entry.id === timer.setId && entry.actualReps > 0)
+    ? timer
+    : null;
 }
 
 function buildActiveRestTimer(
@@ -687,8 +709,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
   refreshAgentChanges: async () => {
     try {
-      const agentChanges = await listAgentChangeLogs(200, false);
-      const activeAgentChangeCount = agentChanges.filter((item) => item.undoneAt === null).length;
+      const [agentChanges, activeAgentChangeCount] = await Promise.all([
+        listAgentChangeLogs(200, false),
+        countActiveAgentChanges(),
+      ]);
       set({ agentChanges, activeAgentChangeCount });
     } catch (error) {
       set({ error: errorMessage(error) });
@@ -901,6 +925,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   selectGym: async (gymId) => {
+    // A late GPS result must never override a subsequent manual choice.
+    detectGymInFlight = null;
     const gyms = get().gyms;
     const chosenGym = gymId ? gyms.find((gym) => gym.id === gymId) ?? null : null;
     const nextMode: GymSelectionMode = chosenGym ? 'manual' : 'cleared';
@@ -918,6 +944,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       selectedGymId: chosenGym?.id ?? null,
       gymSelectionMode: nextMode,
+      gymDetectionStatus: 'idle',
       activeSession: nextActiveSession,
     });
 
@@ -928,15 +955,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
   },
   detectCurrentGym: async (options) => {
-    if (detectGymInFlight && !options?.force && !options?.requestPermission) {
-      return detectGymInFlight;
+    const request: GymRequest = {
+      explicit: Boolean(options?.force || options?.requestPermission),
+      sessionStartedAt: options?.attachToActiveSession ? get().activeSession?.startedAt : undefined,
+    };
+    if (detectGymInFlight && (!request.explicit || detectGymInFlight.request.explicit)) {
+      // A workout may start while the screen-focus check is still locating.
+      if (request.sessionStartedAt !== undefined) {
+        detectGymInFlight.request.sessionStartedAt = request.sessionStartedAt;
+      }
+      return detectGymInFlight.result;
     }
 
     const run = (async (): Promise<GymDetectionResult> => {
       const gyms = get().gyms;
       const force = options?.force === true;
       const requestPermission = options?.requestPermission === true;
-      const attachToActiveSession = options?.attachToActiveSession === true;
 
       if (gyms.length === 0) {
         set({ gymDetectionStatus: 'idle', detectedDistanceMeters: null });
@@ -975,6 +1009,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const latestGyms = get().gyms;
       const coords = fix.ok ? fix.coords : null;
       const resolved = resolveGymForLocation(latestGyms, coords);
+      if (detectGymInFlight?.request !== request) return resolved;
+      const attachToActiveSession = request.sessionStartedAt !== undefined &&
+        get().activeSession?.startedAt === request.sessionStartedAt;
 
       let nextStatus: GymDetectionStatus;
       if (resolved.matchedBy === 'gps') {
@@ -1046,25 +1083,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return resolved;
     })();
 
-    detectGymInFlight = run;
-    void run.finally(() => {
-      if (detectGymInFlight === run) {
+    detectGymInFlight = { request, result: run };
+    try {
+      return await run;
+    } finally {
+      if (detectGymInFlight?.request === request) {
         detectGymInFlight = null;
       }
-    });
-    return run;
+    }
   },
   undoAgentChange: async (changeLogId) => {
     set({ mutating: true, error: null });
 
     try {
       const undone = await undoAgentChangeInDatabase(changeLogId);
-      const [settings, workouts, agentChanges] = await Promise.all([
+      const [settings, workouts, agentChanges, activeAgentChangeCount] = await Promise.all([
         loadSettings(),
         listWorkouts(),
         listAgentChangeLogs(200, false),
+        countActiveAgentChanges(),
       ]);
-      const activeAgentChangeCount = agentChanges.filter((item) => item.undoneAt === null).length;
       const activeSession = get().activeSession;
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
@@ -1097,12 +1135,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     try {
       const undoneCount = await undoAgentBatchInDatabase(batchId);
-      const [settings, workouts, agentChanges] = await Promise.all([
+      const [settings, workouts, agentChanges, activeAgentChangeCount] = await Promise.all([
         loadSettings(),
         listWorkouts(),
         listAgentChangeLogs(200, false),
+        countActiveAgentChanges(),
       ]);
-      const activeAgentChangeCount = agentChanges.filter((item) => item.undoneAt === null).length;
       const activeSession = get().activeSession;
 
       if (activeSession && !workouts.some((workout) => workout.id === activeSession.workoutId)) {
@@ -1318,7 +1356,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
         return {
           ...w,
-          sessions: [createdSession, ...w.sessions].sort((a, b) => b.performedAt - a.performedAt),
+          sessions: [createdSession, ...w.sessions.filter((item) => item.id !== createdSession.id)]
+            .sort((a, b) => b.performedAt - a.performedAt),
         };
       });
       set({ workouts: nextWorkouts, error: null });
@@ -1856,7 +1895,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const nextRestTimer =
       completedSet && shouldStartRest && !shouldSkipRestForSuperset
         ? buildActiveRestTimer(nextSession, completedSet, completedAt)
-        : nextSession.restTimer;
+        : retainRestTimer(session, nextSets);
     const nextSessionWithRestTimer = {
       ...nextSession,
       restTimer: nextRestTimer,
@@ -1865,22 +1904,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     set({ activeSession: nextSessionWithRestTimer, error: null });
 
-    void (async () => {
-      if (
-        previousRestTimer?.notificationId &&
-        previousRestTimer.notificationId !== nextRestTimer?.notificationId
-      ) {
-        await cancelScheduledNotification(previousRestTimer.notificationId);
-      }
-
-      if (
-        nextRestTimer &&
-        nextRestTimer.notificationId !== previousRestTimer?.notificationId
-      ) {
-        await scheduleRestCompleteNotification(nextRestTimer);
-      }
-    })().catch(() => undefined);
-
+    replaceRestAlarm(previousRestTimer, nextRestTimer);
     void enqueueActiveSessionSave(nextSessionWithRestTimer, (error) => {
       set({ error: errorMessage(error) });
     });
@@ -1947,7 +1971,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const nextRestTimer =
       completedSet && shouldStartRest && !shouldSkipRestForSuperset
         ? buildActiveRestTimer(nextSession, completedSet, completedAt)
-        : nextSession.restTimer;
+        : retainRestTimer(session, nextSets);
     const nextSessionWithRestTimer = {
       ...nextSession,
       restTimer: nextRestTimer,
@@ -1956,17 +1980,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     set({ activeSession: nextSessionWithRestTimer, error: null });
 
-    if (nextRestTimer?.notificationId !== previousRestTimer?.notificationId) {
-      void (async () => {
-        if (previousRestTimer?.notificationId) {
-          await cancelScheduledNotification(previousRestTimer.notificationId);
-        }
-        if (nextRestTimer) {
-          await scheduleRestCompleteNotification(nextRestTimer);
-        }
-      })().catch(() => undefined);
-    }
-
+    replaceRestAlarm(previousRestTimer, nextRestTimer);
     void enqueueActiveSessionSave(nextSessionWithRestTimer, (error) => {
       set({ error: errorMessage(error) });
     });
@@ -2045,8 +2059,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const nextSession = {
       ...session,
       sets: nextSets,
+      restTimer: retainRestTimer(session, nextSets),
     };
 
+    replaceRestAlarm(session.restTimer, nextSession.restTimer);
     set({ activeSession: nextSession, error: null });
     void enqueueActiveSessionSave(nextSession, (error) => {
       set({ error: errorMessage(error) });
@@ -2161,18 +2177,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   finishActiveWorkoutSession: async () => {
     const session = get().activeSession;
 
-    if (!session) {
+    if (!session || get().mutating) {
       return null;
     }
 
+    finishingSessionStartedAt = session.startedAt;
     set({ mutating: true, error: null });
 
     try {
       const finishedAt = Date.now();
-
-      if (session.restTimer?.notificationId) {
-        await cancelScheduledNotification(session.restTimer.notificationId).catch(() => undefined);
-      }
+      if (activeSessionSaveLoop) await activeSessionSaveLoop;
+      const exerciseNames = new Map(session.sets.map((entry) => [entry.workoutExerciseId, entry.exerciseName]));
 
       const createdSession = await createWorkoutSession({
         workoutId: session.workoutId,
@@ -2206,9 +2221,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           })),
         exerciseNotes: Object.entries(session.exerciseNotes).flatMap(
           ([workoutExerciseId, note]) => {
-            const exerciseName = session.sets.find(
-              (setEntry) => setEntry.workoutExerciseId === workoutExerciseId
-            )?.exerciseName;
+            const exerciseName = exerciseNames.get(workoutExerciseId);
             const trimmed = note.trim();
 
             return exerciseName && trimmed
@@ -2216,17 +2229,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : [];
           }
         ),
-      });
+      }, { finishActiveSession: true });
 
-      await clearQueuedActiveSession();
-
+      replaceRestAlarm(session.restTimer, null);
       const nextWorkouts = get().workouts.map((w) => {
         if (w.id !== createdSession.workoutId) {
           return w;
         }
         return {
           ...w,
-          sessions: [createdSession, ...w.sessions].sort((a, b) => b.performedAt - a.performedAt),
+          sessions: [createdSession, ...w.sessions.filter((item) => item.id !== createdSession.id)]
+            .sort((a, b) => b.performedAt - a.performedAt),
         };
       });
 
@@ -2242,6 +2255,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       set({ error: errorMessage(error) });
       throw error;
     } finally {
+      finishingSessionStartedAt = null;
+      const remaining = get().activeSession;
+      if (remaining) void enqueueActiveSessionSave(remaining);
       set({ mutating: false });
     }
   },

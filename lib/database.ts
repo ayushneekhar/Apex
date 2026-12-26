@@ -152,6 +152,7 @@ async function getDatabase(): Promise<SQLiteDatabase> {
   if (!databasePromise) {
     databasePromise = openDatabaseAsync(DB_NAME).then(async (db) => {
       await db.execAsync(`
+        PRAGMA busy_timeout = 3000;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         PRAGMA temp_store = MEMORY;
@@ -580,14 +581,13 @@ export async function loadSettings(): Promise<AppSettings> {
   };
 }
 
-export async function getAppSetting(key: string): Promise<string | null> {
+export async function getAppSettings(keys: string[]): Promise<Map<string, string>> {
   const db = await getDatabase();
-  const row = await db.getFirstAsync<{ value: string }>(
-    'SELECT value FROM app_settings WHERE key = ?;',
-    key
+  const rows = await db.getAllAsync<{ key: string; value: string }>(
+    `SELECT key, value FROM app_settings WHERE key IN (${keys.map(() => '?').join(', ')});`,
+    ...keys
   );
-
-  return row?.value ?? null;
+  return new Map(rows.map(({ key, value }) => [key, value]));
 }
 
 export async function setAppSetting(key: string, value: string): Promise<void> {
@@ -597,7 +597,8 @@ export async function setAppSetting(key: string, value: string): Promise<void> {
     `
       INSERT INTO app_settings (key, value)
       VALUES (?, ?)
-      ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE value <> excluded.value;
     `,
     key,
     value
@@ -695,7 +696,7 @@ export async function listWorkouts(): Promise<Workout[]> {
           agent_name,
           agent_modified_at
         FROM workout_session_sets
-        ORDER BY set_number ASC;
+        ORDER BY session_id, set_number ASC;
       `
     ),
     db.getAllAsync<WorkoutSessionExerciseNoteRow>(
@@ -965,7 +966,10 @@ export async function createWorkout(input: NewWorkoutInput): Promise<Workout> {
   };
 }
 
-export async function createWorkoutSession(input: NewWorkoutSessionInput): Promise<WorkoutSession> {
+export async function createWorkoutSession(
+  input: NewWorkoutSessionInput,
+  options?: { finishActiveSession: boolean }
+): Promise<WorkoutSession> {
   const db = await getDatabase();
   const sessionId = createId('session');
   const performedAt = input.performedAt ?? Date.now();
@@ -1072,6 +1076,16 @@ export async function createWorkoutSession(input: NewWorkoutSessionInput): Promi
         note.note,
       ])
     );
+
+    if (options?.finishActiveSession) {
+      // A crash must leave either the recoverable draft or the finished
+      // session, never both. Keep the pending upload durable in the same commit.
+      await db.execAsync(`
+        DELETE FROM active_workout_session WHERE id = 1;
+        INSERT INTO app_settings (key, value) VALUES ('server_sync_dirty', '1')
+        ON CONFLICT(key) DO UPDATE SET value = '1' WHERE value <> '1';
+      `);
+    }
   });
 
   return {
@@ -1559,14 +1573,25 @@ export async function importDatabaseBackup(): Promise<boolean> {
   }
 }
 
+// Expo transactions include every statement on their connection. A failed agent
+// op must never roll back a concurrent set save or join a user's transaction.
+async function withAgentConnection<T>(task: (db: SQLiteDatabase) => Promise<T>): Promise<T> {
+  const db = await openDatabaseAsync(DB_NAME, { useNewConnection: true });
+  try {
+    await db.execAsync('PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON;');
+    return await task(db);
+  } finally {
+    await db.closeAsync();
+  }
+}
+
 export async function applyAgentOps(ops: AgentOp[]): Promise<{
   acks: AgentOpAck[];
   appliedCount: number;
   errorCount: number;
   skippedDuplicateCount: number;
 }> {
-  const db = await getDatabase();
-  return applyAgentOpsInDb(db, ops);
+  return withAgentConnection((db) => applyAgentOpsInDb(db, ops));
 }
 
 export async function listAgentChangeLogs(
@@ -1583,13 +1608,11 @@ export async function countActiveAgentChanges(): Promise<number> {
 }
 
 export async function undoAgentChange(changeLogId: string): Promise<boolean> {
-  const db = await getDatabase();
-  return undoAgentChangeInDb(db, changeLogId);
+  return withAgentConnection((db) => undoAgentChangeInDb(db, changeLogId));
 }
 
 export async function undoAgentBatch(batchId: string): Promise<number> {
-  const db = await getDatabase();
-  return undoAgentBatchInDb(db, batchId);
+  return withAgentConnection((db) => undoAgentBatchInDb(db, batchId));
 }
 
 function mapGymRow(row: GymRow): Gym {

@@ -16,7 +16,8 @@ import type { ActiveRestTimer, ActiveWorkoutSession } from "@/types/workout";
 
 import type { WorkoutsScreenController } from "../hooks/use-workouts-screen-controller";
 import { formatDuration, getElapsedMs } from "../utils";
-import { RestProgressBar, type RestPhase } from "./RestProgressBar";
+import { getRestReadout, nextClockTickMs } from "../session-clock";
+import { RestProgressBar } from "./RestProgressBar";
 import { styles } from "./SessionSummaryCard.styles";
 
 const { opacity, sizes } = designTokens;
@@ -38,35 +39,38 @@ const StatCell = memo(function StatCell({
   );
 });
 
-/** Isolated 1Hz leaf timer so only this text node re-renders every second. */
+function useForegroundClock(origin: number, paused = false) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (paused) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      timer = setTimeout(tick, nextClockTickMs(current, origin));
+    };
+    const subscription = AppState.addEventListener("change", (state) => {
+      clearTimeout(timer);
+      if (state === "active") tick();
+    });
+    if (AppState.currentState !== "background") timer = setTimeout(tick, 0);
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [origin, paused]);
+  return now;
+}
+
 const SessionElapsedText = memo(function SessionElapsedText({
   session,
 }: {
   session: ActiveWorkoutSession;
 }) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const tick = () => {
-      setNow(Date.now());
-    };
-    const immediateId = setTimeout(tick, 0);
-    if (session.isPaused) {
-      return () => {
-        clearTimeout(immediateId);
-      };
-    }
-
-    const intervalId = setInterval(tick, 1000);
-
-    return () => {
-      clearTimeout(immediateId);
-      clearInterval(intervalId);
-    };
-  }, [session.isPaused, session.pauseStartedAt, session.startedAt, session.totalPausedMs]);
+  const now = useForegroundClock(session.startedAt + session.totalPausedMs, session.isPaused);
 
   return (
-    <AppText variant="display">
+    <AppText variant="display" style={styles.timerDigits} numberOfLines={1} adjustsFontSizeToFit>
       {formatDuration(getElapsedMs(session, now))}
     </AppText>
   );
@@ -80,7 +84,7 @@ const RestTimerSection = memo(function RestTimerSection({
   theme: AppTheme;
   restTimer: ActiveRestTimer;
 }) {
-  const [now, setNow] = useState(() => Date.now());
+  const now = useForegroundClock(restTimer.endsAt);
   const [androidAlarmStatus, setAndroidAlarmStatus] =
     useState<AndroidRestAlarmStatus | null>(() =>
       Platform.OS === "android" ? getAndroidRestAlarmStatus() : null
@@ -102,24 +106,9 @@ const RestTimerSection = memo(function RestTimerSection({
     };
   }, []);
 
-  useEffect(() => {
-    const tick = () => {
-      setNow(Date.now());
-    };
-    const immediateId = setTimeout(tick, 0);
-    const intervalId = setInterval(tick, 1000);
-
-    return () => {
-      clearTimeout(immediateId);
-      clearInterval(intervalId);
-    };
-  }, [restTimer.endsAt, restTimer.setId]);
-
-  const restRemainingMs = Math.max(0, restTimer.endsAt - now);
-  const restOvertimeMs = Math.max(0, now - restTimer.endsAt);
-  const restIsComplete = restRemainingMs === 0;
-  const restPhase: RestPhase =
-    restOvertimeMs > 0 ? "overtime" : restIsComplete ? "ready" : "counting";
+  const { phase: restPhase, durationMs } = getRestReadout(now, restTimer.endsAt);
+  const restIsComplete = restPhase !== "counting";
+  const overtime = restPhase === "overtime";
   const notificationsBlocked =
     androidAlarmStatus !== null &&
     (!androidAlarmStatus.notificationsEnabled || !androidAlarmStatus.channelEnabled);
@@ -134,7 +123,7 @@ const RestTimerSection = memo(function RestTimerSection({
         styles.restTimerCard,
         {
           borderColor:
-            restOvertimeMs > 0
+            overtime
               ? theme.palette.danger
               : restIsComplete
               ? theme.palette.success
@@ -149,8 +138,9 @@ const RestTimerSection = memo(function RestTimerSection({
         </AppText>
         <AppText
           variant="label"
+          style={styles.timerDigits}
           tone={
-            restOvertimeMs > 0
+            overtime
               ? "danger"
               : restIsComplete
               ? "success"
@@ -158,14 +148,14 @@ const RestTimerSection = memo(function RestTimerSection({
           }
         >
           {restIsComplete
-            ? restOvertimeMs > 0
-              ? `+${formatDuration(restOvertimeMs)}`
+            ? overtime
+              ? `+${formatDuration(durationMs)}`
               : "Ready"
-            : formatDuration(restRemainingMs)}
+            : formatDuration(durationMs)}
         </AppText>
       </View>
       <AppText tone="muted">
-        {restOvertimeMs > 0
+        {overtime
           ? `${restTimer.exerciseName}: overtime rest.`
           : restIsComplete
           ? `${restTimer.exerciseName}: go crush the next set.`
@@ -245,6 +235,8 @@ export function SessionSummaryCard({
       <View style={styles.timerValueRow}>
         <SessionElapsedText session={activeSession} />
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={activeSession.isPaused ? "Resume session timer" : "Pause session timer"}
           onPress={() => {
             void controller.toggleSessionPaused();
           }}
@@ -274,7 +266,7 @@ export function SessionSummaryCard({
       </View>
 
       {controller.activeRestTimer ? (
-        <RestTimerSection theme={theme} restTimer={controller.activeRestTimer} />
+        <RestTimerSection key={controller.activeRestTimer.notificationId} theme={theme} restTimer={controller.activeRestTimer} />
       ) : null}
 
       <View style={styles.sessionStatsRow}>

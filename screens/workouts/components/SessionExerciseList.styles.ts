@@ -14,14 +14,19 @@ export const styles = StyleSheet.create({
   exerciseHeader: {
     gap: spacing.xxs,
   },
+  exerciseName: {
+    flexShrink: 1,
+  },
   exerciseTitleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
   exerciseHeaderActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: spacing.xs,
   },

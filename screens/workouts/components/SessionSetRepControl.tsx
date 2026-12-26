@@ -32,7 +32,7 @@ export function SessionSetRepControl({
   theme,
   setEntry,
 }: {
-  controller: WorkoutsScreenController;
+  controller: WorkoutsScreenController['setActions'];
   theme: AppTheme;
   setEntry: ActiveWorkoutSet;
 }) {

@@ -1,4 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { memo } from 'react';
 import { Pressable, View } from 'react-native';
 import Animated, { Easing, LinearTransition } from 'react-native-reanimated';
 
@@ -19,19 +20,23 @@ const exerciseCardLayoutTransition = LinearTransition
   .duration(220)
   .easing(Easing.bezier(0.2, 0, 0, 1));
 
-function SessionSetBox({
+const SessionSetBox = memo(function SessionSetBox({
   controller,
+  weightUnit,
+  onRemoveWarmup,
   theme,
   setEntry,
 }: {
-  controller: WorkoutsScreenController;
+  controller: WorkoutsScreenController['setActions'];
+  weightUnit: WorkoutsScreenController['effectiveWeightUnit'];
+  onRemoveWarmup: WorkoutsScreenController['handleRemoveWarmup'];
   theme: AppTheme;
   setEntry: ActiveWorkoutSet;
 }) {
   const completed = setEntry.actualReps > 0;
   const setWeight = formatWeightFromKg(
     Math.abs(setEntry.actualWeightKg),
-    controller.effectiveWeightUnit
+    weightUnit
   );
   const setIsAssisted = isAssistedWeightKg(setEntry.actualWeightKg);
   // Warm-ups read as secondary: dimmer border, no accent until done.
@@ -51,6 +56,8 @@ function SessionSetBox({
       <SessionSetRepControl controller={controller} theme={theme} setEntry={setEntry} />
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Edit ${setEntry.isWarmup ? 'warm-up' : 'set'} ${setEntry.setNumber} weight, ${setWeight}${setIsAssisted ? ' assisted' : ''}`}
         onPress={() => {
           controller.handleSetWeightPress(setEntry);
         }}
@@ -76,7 +83,7 @@ function SessionSetBox({
           accessibilityRole="button"
           accessibilityLabel={`Remove warm-up ${setEntry.setNumber}`}
           hitSlop={8}
-          onPress={() => void controller.handleRemoveWarmup(setEntry)}
+          onPress={() => void onRemoveWarmup(setEntry)}
           style={({ pressed }) => [
             styles.warmupRemoveButton,
             {
@@ -91,7 +98,7 @@ function SessionSetBox({
       ) : null}
     </View>
   );
-}
+});
 
 function AddExerciseButton({
   controller,
@@ -168,14 +175,13 @@ export function SessionExerciseList({
                     ? theme.palette.accent
                     : theme.palette.border,
                 backgroundColor: theme.palette.panel,
-                opacity: groupCompleted ? 0.82 : 1,
               },
             ]}
           >
             <View style={styles.exerciseHeader}>
               <View style={styles.exerciseTitleRow}>
                 <View style={styles.exerciseNameRow}>
-                  <AppText variant="heading">{group.exerciseName}</AppText>
+                  <AppText variant="heading" style={styles.exerciseName}>{group.exerciseName}</AppText>
                   {groupIsAssisted ? (
                     <Ionicons
                       name="arrow-down-circle"
@@ -301,7 +307,9 @@ export function SessionExerciseList({
               {group.warmupSets.map((setEntry) => (
                 <SessionSetBox
                   key={setEntry.id}
-                  controller={controller}
+                  controller={controller.setActions}
+                  weightUnit={controller.effectiveWeightUnit}
+                  onRemoveWarmup={controller.handleRemoveWarmup}
                   theme={theme}
                   setEntry={setEntry}
                 />
@@ -329,7 +337,9 @@ export function SessionExerciseList({
               {group.sets.map((setEntry) => (
                 <SessionSetBox
                   key={setEntry.id}
-                  controller={controller}
+                  controller={controller.setActions}
+                  weightUnit={controller.effectiveWeightUnit}
+                  onRemoveWarmup={controller.handleRemoveWarmup}
                   theme={theme}
                   setEntry={setEntry}
                 />

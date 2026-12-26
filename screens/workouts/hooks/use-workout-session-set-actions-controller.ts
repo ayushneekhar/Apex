@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { EXERCISE_LIBRARY } from "@/constants/exercise-library";
 import { QUICK_WORKOUT_ID } from "@/constants/workout";
@@ -193,26 +193,11 @@ export function useWorkoutSessionSetActionsController({
   }, [exerciseEditorNameInput]);
   const activeRestTimer = activeSession?.restTimer ?? null;
 
-  useEffect(() => {
-    if (!activeSession) {
-      closeCustomSetModal();
-      closeExerciseEditor();
-      setIsDiscardSessionModalOpen(false);
-    }
-  }, [activeSession]);
-
-  function openCustomSetModal(
-    setEntry: ActiveWorkoutSet,
-    mode: CustomSetEditMode
-  ) {
-    setCustomSetId(setEntry.id);
-    setCustomSetEditMode(mode);
-    setCustomSetRepsInput(String(setEntry.actualReps));
-    setCustomSetWeightInput(
-      formatWeightInputFromKg(setEntry.actualWeightKg, weightUnit)
-    );
-    setCustomSetError(null);
-    setCustomWeightApplyScope("current");
+  if (!activeSession && (customSetId || exerciseEditorExerciseId || isDiscardSessionModalOpen || isScrubbingSetReps)) {
+    closeCustomSetModal();
+    closeExerciseEditor();
+    setIsDiscardSessionModalOpen(false);
+    setIsScrubbingSetReps(false);
   }
 
   function closeCustomSetModal() {
@@ -381,59 +366,86 @@ export function useWorkoutSessionSetActionsController({
     closeExerciseEditor();
   }
 
-  async function handleSetPress(setEntry: ActiveWorkoutSet) {
-    try {
-      const result = await decrementOrCompleteSessionSet(setEntry.id);
-      setSessionActionError(null);
+  // Set controls share stable callbacks. Changing one set must not invalidate
+  // every other gesture detector and both layers of its animated labels.
+  const setActions = useMemo(() => {
+    function openCustomSetModal(
+      setEntry: ActiveWorkoutSet,
+      mode: CustomSetEditMode
+    ) {
+      setCustomSetId(setEntry.id);
+      setCustomSetEditMode(mode);
+      setCustomSetRepsInput(String(setEntry.actualReps));
+      setCustomSetWeightInput(
+        formatWeightInputFromKg(setEntry.actualWeightKg, weightUnit)
+      );
+      setCustomSetError(null);
+      setCustomWeightApplyScope("current");
+    }
 
-      if (result.shouldStartRest && result.restSet) {
-        triggerSuccessHaptic();
+    async function handleSetPress(setEntry: ActiveWorkoutSet) {
+      try {
+        const result = await decrementOrCompleteSessionSet(setEntry.id);
+        setSessionActionError(null);
+
+        if (result.shouldStartRest && result.restSet) {
+          triggerSuccessHaptic();
+          return;
+        }
+      } catch {
+        setSessionActionError("Could not update this set right now.");
+      }
+    }
+
+    function handleSetWeightPress(setEntry: ActiveWorkoutSet) {
+      triggerLightImpactHaptic();
+      openCustomSetModal(setEntry, "weight");
+    }
+
+    function handleSetLongPress(setEntry: ActiveWorkoutSet) {
+      triggerLongPressHaptic();
+      openCustomSetModal(setEntry, "reps");
+    }
+
+    function handleSetRepScrubStart() {
+      triggerLongPressHaptic();
+      setIsScrubbingSetReps(true);
+    }
+
+    function handleSetRepScrubCancel() {
+      setIsScrubbingSetReps(false);
+    }
+
+    async function handleSetRepScrubCommit(
+      setEntry: ActiveWorkoutSet,
+      reps: number
+    ) {
+      setIsScrubbingSetReps(false);
+
+      if (reps === setEntry.actualReps) {
         return;
       }
-    } catch {
-      setSessionActionError("Could not update this set right now.");
-    }
-  }
 
-  function handleSetWeightPress(setEntry: ActiveWorkoutSet) {
-    triggerLightImpactHaptic();
-    openCustomSetModal(setEntry, "weight");
-  }
-
-  function handleSetLongPress(setEntry: ActiveWorkoutSet) {
-    triggerLongPressHaptic();
-    openCustomSetModal(setEntry, "reps");
-  }
-
-  function handleSetRepScrubStart() {
-    triggerLongPressHaptic();
-    setIsScrubbingSetReps(true);
-  }
-
-  function handleSetRepScrubCancel() {
-    setIsScrubbingSetReps(false);
-  }
-
-  async function handleSetRepScrubCommit(
-    setEntry: ActiveWorkoutSet,
-    reps: number
-  ) {
-    setIsScrubbingSetReps(false);
-
-    if (reps === setEntry.actualReps) {
-      return;
-    }
-
-    try {
-      const result = await completeOrSetSessionSetReps(setEntry.id, reps);
-      if (result.shouldStartRest && result.restSet) {
-        triggerSuccessHaptic();
+      try {
+        const result = await completeOrSetSessionSetReps(setEntry.id, reps);
+        if (result.shouldStartRest && result.restSet) {
+          triggerSuccessHaptic();
+        }
+        setSessionActionError(null);
+      } catch {
+        setSessionActionError("Could not update this set right now.");
       }
-      setSessionActionError(null);
-    } catch {
-      setSessionActionError("Could not update this set right now.");
     }
-  }
+
+    return {
+      handleSetPress,
+      handleSetWeightPress,
+      handleSetLongPress,
+      handleSetRepScrubStart,
+      handleSetRepScrubCancel,
+      handleSetRepScrubCommit,
+    };
+  }, [completeOrSetSessionSetReps, decrementOrCompleteSessionSet, setSessionActionError, weightUnit]);
 
   function openDiscardSessionModal() {
     setSessionActionError(null);
@@ -488,13 +500,8 @@ export function useWorkoutSessionSetActionsController({
   return {
     activeRestTimer,
 
-    handleSetPress,
-    handleSetWeightPress,
-    handleSetLongPress,
+    setActions,
     isScrubbingSetReps,
-    handleSetRepScrubStart,
-    handleSetRepScrubCancel,
-    handleSetRepScrubCommit,
 
     customSetId,
     customSetEntry,

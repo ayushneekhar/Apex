@@ -11,6 +11,10 @@ export const styles = StyleSheet.create({
     padding: spacing.xl,
     gap: spacing.lg,
   },
+  timerDigits: {
+    fontVariant: ["tabular-nums"],
+    flexShrink: 1,
+  },
   timerValueRow: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { EXERCISE_LIBRARY } from "@/constants/exercise-library";
 import { triggerLightImpactHaptic, triggerLongPressHaptic } from "@/lib/haptics";
@@ -103,7 +103,7 @@ export function useSessionExerciseExtrasController({
     }
   }
 
-  async function handleRemoveWarmup(setEntry: ActiveWorkoutSet) {
+  const handleRemoveWarmup = useCallback(async (setEntry: ActiveWorkoutSet) => {
     triggerLongPressHaptic();
 
     try {
@@ -112,7 +112,7 @@ export function useSessionExerciseExtrasController({
     } catch {
       setSessionActionError("Could not remove that warm-up set.");
     }
-  }
+  }, [removeWarmupSet, setSessionActionError]);
 
   function openNoteEditor(workoutExerciseId: string) {
     setNoteEditorExerciseId(workoutExerciseId);

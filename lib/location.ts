@@ -73,22 +73,42 @@ export async function getLocationPermissionState(): Promise<LocationPermissionSt
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('Location request timed out.'));
-    }, timeoutMs);
-
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
+// A timeout around getCurrentPositionAsync only stops waiting in JS. A
+// short-lived watch lets us stop native updates too, even on late registration.
+function requestPosition(
+  location: typeof ExpoLocation,
+  highAccuracy: boolean,
+  timeoutMs: number,
+  mayPrompt: boolean
+): Promise<ExpoLocation.LocationObject> {
+  return new Promise((resolve, reject) => {
+    let subscription: ExpoLocation.LocationSubscription | undefined;
+    let finished = false;
+    const stop = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      subscription?.remove();
+    };
+    const fail = (error: unknown) => {
+      stop();
+      reject(error);
+    };
+    const timer = setTimeout(() => fail(new Error('Location request timed out.')), timeoutMs);
+    void location.watchPositionAsync(
+      {
+        accuracy: highAccuracy ? location.Accuracy.High : location.Accuracy.Balanced,
+        mayShowUserSettingsDialog: mayPrompt,
       },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      }
-    );
+      (position) => {
+        stop();
+        resolve(position);
+      },
+      (message) => fail(new Error(message))
+    ).then((watch) => {
+      if (finished) watch.remove();
+      else subscription = watch;
+    }, fail);
   });
 }
 
@@ -97,7 +117,8 @@ function toFix(
   fromCache: boolean
 ): LocationFixResult {
   const { latitude, longitude, accuracy } = position.coords;
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+  if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      !Number.isFinite(longitude) || Math.abs(longitude) > 180) {
     return {
       ok: false,
       reason: 'error',
@@ -189,27 +210,16 @@ export async function getCurrentCoordinates(options?: {
     }
 
     try {
-      const current = await withTimeout(
-        Location.getCurrentPositionAsync({
-          accuracy: highAccuracy
-            ? Location.Accuracy.High
-            : Location.Accuracy.Balanced,
-        }),
-        timeoutMs
-      );
+      const current = await requestPosition(Location, highAccuracy, timeoutMs, requestPermission);
       return toFix(current, false);
     } catch (error) {
-      // Fall back to last known location if a high-accuracy fix timed out indoors
-      try {
+      // Explicit fresh-fix requests should never silently return stale coordinates.
+      if (allowLastKnown) {
         const fallback = await Location.getLastKnownPositionAsync({
           maxAge: 300_000,
           requiredAccuracy: 500,
-        });
-        if (fallback) {
-          return toFix(fallback, true);
-        }
-      } catch {
-        // Ignore fallback failure
+        }).catch(() => null);
+        if (fallback) return toFix(fallback, true);
       }
 
       const timedOut =

@@ -50,7 +50,6 @@ export function useWorkoutSessionUiController({
 
   const sessionHeaderCompactProgress = useSharedValue(0);
 
-  const activeWorkoutId = activeSession?.workoutId ?? null;
   const activeBodyweightKg = activeSession?.bodyweightKg ?? null;
   const sessionStartedAt = activeSession?.startedAt ?? null;
   const sessionTotalPausedMs = activeSession?.totalPausedMs ?? 0;
@@ -65,6 +64,10 @@ export function useWorkoutSessionUiController({
         .map((group, index) => ({
           group,
           index,
+          firstCompleted: group.sets.reduce(
+            (earliest, entry) => Math.min(earliest, entry.completedAt ?? Infinity),
+            Infinity
+          ),
           isCompleted: group.sets.length > 0 && group.sets.every((setEntry) => setEntry.actualReps > 0),
         }))
         .sort((a, b) => {
@@ -74,10 +77,8 @@ export function useWorkoutSessionUiController({
 
           if (a.isCompleted && b.isCompleted) {
             // Sort completed exercises by the time their first set was completed
-            const aFirstCompleted = Math.min(...a.group.sets.filter((s) => s.completedAt !== null).map((s) => s.completedAt!));
-            const bFirstCompleted = Math.min(...b.group.sets.filter((s) => s.completedAt !== null).map((s) => s.completedAt!));
-            if (Number.isFinite(aFirstCompleted) && Number.isFinite(bFirstCompleted) && aFirstCompleted !== bFirstCompleted) {
-              return aFirstCompleted - bFirstCompleted;
+            if (Number.isFinite(a.firstCompleted) && Number.isFinite(b.firstCompleted) && a.firstCompleted !== b.firstCompleted) {
+              return a.firstCompleted - b.firstCompleted;
             }
           }
 
@@ -191,26 +192,18 @@ export function useWorkoutSessionUiController({
     );
   }, [sessionHeaderCompactProgress, shouldCompactSessionHeader]);
 
-  useEffect(() => {
-    if (!activeSession) {
-      setIsSessionScreenOpen(false);
-    }
-  }, [activeSession]);
-
-  useEffect(() => {
-    if (!activeWorkoutId) {
-      setBodyweightInput("");
-      setBodyweightError(null);
-      return;
-    }
-
-    if (activeBodyweightKg === null) {
-      setBodyweightInput("");
-      return;
-    }
-
-    setBodyweightInput(formatWeightInputFromKg(activeBodyweightKg, weightUnit));
-  }, [activeBodyweightKg, activeWorkoutId, weightUnit]);
+  // Reset drafts before rendering a new session or weight unit. Unrelated
+  // set edits preserve any text currently being typed.
+  const bodyweightKey = `${sessionStartedAt}:${activeBodyweightKg}:${weightUnit}`;
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  if (draftKey !== bodyweightKey) {
+    setDraftKey(bodyweightKey);
+    setBodyweightInput(activeBodyweightKg === null ? "" : formatWeightInputFromKg(activeBodyweightKg, weightUnit));
+    setBodyweightError(null);
+  }
+  if (!activeSession && isSessionScreenOpen) {
+    setIsSessionScreenOpen(false);
+  }
 
   async function saveSessionBodyweight() {
     const trimmed = bodyweightInput.trim();

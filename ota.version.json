@@ -1,10 +1,13 @@
 {
-  "version": "26",
+  "version": "27",
   "isSemver": false,
   "targetVersions": {
     "ios": [
       "1.1.2+4"
     ]
   },
-  "releaseNotes": "Auto OTA from main (572659c)"
+  "releaseNotes": "Auto OTA from main (0ddfa70)",
+  "patches": {
+    "26": "patches/26-27.zip"
+  }
 }

@@ -17,24 +17,27 @@ export const styles = StyleSheet.create({
   exerciseName: {
     flexShrink: 1,
   },
+  // Title takes the remaining width and wraps onto extra lines; the action
+  // pills stay on one fixed-width row pinned to the top-right.
   exerciseTitleRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: spacing.sm,
   },
   exerciseHeaderActions: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
+    flexShrink: 0,
     gap: spacing.xs,
   },
   exerciseNameRow: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
-    flexShrink: 1,
   },
   exerciseEditButton: {
     flexDirection: 'row',

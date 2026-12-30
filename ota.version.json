@@ -1,14 +1,15 @@
 {
-  "version": "27",
+  "version": "28",
   "isSemver": false,
   "targetVersions": {
     "android": [
       "1.1.2+17"
     ]
   },
-  "releaseNotes": "Auto OTA from main (0ddfa70)",
+  "releaseNotes": "Auto OTA from main (83ae53d)",
   "patches": {
-    "25": "patches/25-27.zip",
-    "26": "patches/26-27.zip"
+    "25": "patches/25-28.zip",
+    "26": "patches/26-28.zip",
+    "27": "patches/27-28.zip"
   }
 }
